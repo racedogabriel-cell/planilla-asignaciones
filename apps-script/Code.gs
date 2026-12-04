@@ -2,7 +2,7 @@
  * Conector Apps Script — Planilla Asignaciones PWA
  * Instalación: docs en apps-script/README.md
  *
- * GET:  ping | config | personas | semanas | semana&semana=YYYY-MM-DD
+ * GET:  ping | config | personas | semanas | semana&semana=YYYY-MM-DD | snapshot
  * POST: saveConfig | createPersona | updatePersona | setPersonaActivo
  *       importPrograma | saveAsignacion | deleteSemana
  */
@@ -73,10 +73,11 @@ function doGet(event) {
     if (action === 'personas') return json_(listPersonas_());
     if (action === 'semanas') return json_(listSemanas_());
     if (action === 'semana') return json_(getSemana_(event.parameter && event.parameter.semana));
+    if (action === 'snapshot') return json_(snapshot_());
     return json_({
       ok: false,
       error: 'Acción no válida.',
-      message: 'Usá ping | workspace | config | personas | semanas | semana',
+      message: 'Usá ping | workspace | config | personas | semanas | semana | snapshot',
     });
   } catch (error) {
     return json_({ ok: false, error: String(error.message || error), message: String(error.message || error) });
@@ -412,12 +413,7 @@ function listSemanas_() {
   return { ok: true, generatedAt: new Date().toISOString(), semanas };
 }
 
-function getSemana_(weekKeyRaw) {
-  const weekKey = isoDate_(weekKeyRaw);
-  if (!weekKey) throw new Error('Indicá una semana.');
-  const programaRows = dataRows_(spreadsheet_().getSheetByName(SHEET_PROGRAMA), PROGRAMA_HEADERS.length).filter(
-    (row) => sameWeek_(row[0], weekKey),
-  );
+function semanaFromRows_(weekKey, programaRows, slotRows) {
   if (!programaRows.length) throw new Error('Semana no encontrada.');
   const first = programaRows[0];
   const parts = programaRows
@@ -432,8 +428,7 @@ function getSemana_(weekKeyRaw) {
       sortOrder: Number(row[16] || 0),
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder);
-  const slots = dataRows_(spreadsheet_().getSheetByName(SHEET_ASIGNACIONES), ASIGNACIONES_HEADERS.length)
-    .filter((row) => sameWeek_(row[0], weekKey))
+  const slots = slotRows
     .map((row) => ({
       huecoClave: String(row[1] || ''),
       partKey: String(row[2] || ''),
@@ -445,21 +440,60 @@ function getSemana_(weekKeyRaw) {
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder);
   return {
+    weekKey,
+    dateLabel: String(first[1] || ''),
+    startDate: isoDate_(first[2]),
+    endDate: isoDate_(first[3]),
+    bibleReading: String(first[4] || ''),
+    openingSongNumber: first[5] === '' || first[5] == null ? null : Number(first[5]),
+    middleSongNumber: first[6] === '' || first[6] == null ? null : Number(first[6]),
+    closingSongNumber: first[7] === '' || first[7] == null ? null : Number(first[7]),
+    title: String(first[8] || ''),
+    parts,
+    slots,
+  };
+}
+
+function getSemana_(weekKeyRaw) {
+  const weekKey = isoDate_(weekKeyRaw);
+  if (!weekKey) throw new Error('Indicá una semana.');
+  const programaRows = dataRows_(spreadsheet_().getSheetByName(SHEET_PROGRAMA), PROGRAMA_HEADERS.length).filter(
+    (row) => sameWeek_(row[0], weekKey),
+  );
+  const slotRows = dataRows_(spreadsheet_().getSheetByName(SHEET_ASIGNACIONES), ASIGNACIONES_HEADERS.length).filter(
+    (row) => sameWeek_(row[0], weekKey),
+  );
+  return {
     ok: true,
     generatedAt: new Date().toISOString(),
-    semana: {
-      weekKey,
-      dateLabel: String(first[1] || ''),
-      startDate: isoDate_(first[2]),
-      endDate: isoDate_(first[3]),
-      bibleReading: String(first[4] || ''),
-      openingSongNumber: first[5] === '' || first[5] == null ? null : Number(first[5]),
-      middleSongNumber: first[6] === '' || first[6] == null ? null : Number(first[6]),
-      closingSongNumber: first[7] === '' || first[7] == null ? null : Number(first[7]),
-      title: String(first[8] || ''),
-      parts,
-      slots,
-    },
+    semana: semanaFromRows_(weekKey, programaRows, slotRows),
+  };
+}
+
+function snapshot_() {
+  const ss = spreadsheet_();
+  const programa = dataRows_(ss.getSheetByName(SHEET_PROGRAMA), PROGRAMA_HEADERS.length);
+  const asignaciones = dataRows_(ss.getSheetByName(SHEET_ASIGNACIONES), ASIGNACIONES_HEADERS.length);
+  const grouped = {};
+  programa.forEach((row) => {
+    const key = isoDate_(row[0]);
+    if (!key) return;
+    if (!grouped[key]) grouped[key] = { programa: [], asignaciones: [] };
+    grouped[key].programa.push(row);
+  });
+  asignaciones.forEach((row) => {
+    const key = isoDate_(row[0]);
+    if (!key || !grouped[key]) return;
+    grouped[key].asignaciones.push(row);
+  });
+  const semanas = Object.keys(grouped)
+    .sort()
+    .map((key) => semanaFromRows_(key, grouped[key].programa, grouped[key].asignaciones));
+  return {
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    personas: listPersonas_().personas,
+    semanas,
   };
 }
 

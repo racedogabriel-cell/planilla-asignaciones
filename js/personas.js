@@ -10,7 +10,8 @@ import {
   isEndpointConfigured,
   setPersonaActivo,
   updatePersona,
-} from './sheets.js';
+} from './sheets.js?v=4';
+import { patchPersona } from './store.js?v=4';
 import { categoryLabel, escapeHtml, errorNotice, setupNotice } from './dom.js';
 
 function emptyDraft() {
@@ -173,6 +174,7 @@ export function bindPersonas() {
       try {
         const data = await setPersonaActivo(person.id, !person.activo);
         if (data.ok === false) throw new Error(data.message || data.error);
+        if (data.persona) patchPersona(data.persona);
         state.message = person.activo ? 'Persona desactivada.' : 'Persona activada.';
         await load();
       } catch (error) {
@@ -195,6 +197,7 @@ export function bindPersonas() {
       const data =
         state.mode === 'edit' ? await updatePersona(payload) : await createPersona(payload);
       if (data.ok === false) throw new Error(data.message || data.error);
+      if (data.persona) patchPersona(data.persona);
       state.mode = null;
       state.message = 'Guardado.';
       await load();

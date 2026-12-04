@@ -4,7 +4,8 @@
  * Estado: En desarrollo
  * Sprint: 2
  */
-import { getConfig, importPrograma, isEndpointConfigured } from './sheets.js';
+import { getConfig, importPrograma, isEndpointConfigured } from './sheets.js?v=4';
+import { invalidateSnapshot } from './store.js?v=4';
 import { generateSlotsForPublication } from './slots.js';
 import { escapeHtml, errorNotice, setupNotice } from './dom.js';
 import { fileLooksLikeZip, isEpubFile, parseEpubFile } from './epub-parser.js?v=3';
@@ -114,6 +115,7 @@ export function bindImportar() {
       const data = await importPrograma({ publication, slots });
       if (data.ok === false) throw new Error(data.message || data.error);
       state.message = `Importadas ${data.importedWeeks} semana(s), ${data.parts} partes, ${data.slots} huecos.`;
+      await invalidateSnapshot();
     } catch (error) {
       state.error = error.message || 'No se pudo importar.';
     } finally {

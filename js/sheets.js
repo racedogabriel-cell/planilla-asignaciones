@@ -120,6 +120,16 @@ export async function getSemanas() {
   return normalizeWeeksPayload(await fetchJson(`${GOOGLE_ASSIGNMENTS_ENDPOINT}?action=semanas`));
 }
 
+export function isUnknownAction(data) {
+  const text = `${data?.error || ''} ${data?.message || ''}`;
+  return data?.ok === false && /acci[oó]n no v[aá]lida|action desconocida/i.test(text);
+}
+
+export async function getSnapshot() {
+  requireEndpoint();
+  return normalizeWeeksPayload(await fetchJson(`${GOOGLE_ASSIGNMENTS_ENDPOINT}?action=snapshot`));
+}
+
 export async function getSemana(weekKey) {
   requireEndpoint();
   const key = normalizeWeekKey(weekKey);

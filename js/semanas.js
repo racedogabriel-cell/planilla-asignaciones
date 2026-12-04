@@ -4,7 +4,20 @@
  * Estado: En desarrollo
  * Sprint: 1
  */
-import { deleteSemana, getWorkspace, isEndpointConfigured, saveAsignacion } from './sheets.js';
+import { isEndpointConfigured } from './sheets.js?v=4';
+import {
+  commitAssignment,
+  commitWeekDelete,
+  ensureWeek,
+  hydrateSnapshot,
+  peekSnapshot,
+  preferredWeekKey,
+  refreshSnapshot,
+  rememberWeek,
+  restoreWeekLocal,
+  subscribeSnapshot,
+  touchSnapshot,
+} from './store.js?v=4';
 import { sectionClass, sectionLabel } from './slots.js';
 import { escapeHtml, errorNotice, setupNotice } from './dom.js';
 
@@ -23,13 +36,77 @@ export function bindSemanas() {
 
   const state = {
     weeks: [],
+    semanas: [],
     people: [],
     selected: null,
     semana: null,
     error: '',
     message: '',
-    busy: false,
+    loading: false,
+    loadingWeek: false,
+    syncLabel: '',
+    deferredRender: false,
   };
+
+  let renderedFp = '';
+
+  function toSummary(week) {
+    const slots = week.slots || [];
+    return {
+      weekKey: week.weekKey,
+      dateLabel: week.dateLabel,
+      bibleReading: week.bibleReading,
+      startDate: week.startDate,
+      endDate: week.endDate,
+      slotCount: slots.length,
+      filledCount: slots.filter((slot) => slot.personaId).length,
+    };
+  }
+
+  function fingerprint(snap) {
+    if (!snap?.semanas) return '';
+    const weeks = snap.semanas
+      .map(
+        (week) =>
+          `${week.weekKey}:${week.dateLabel || ''}:${week.bibleReading || ''}:${(week.parts || []).length}:${(week.slots || []).map((slot) => slot.personaId || '').join(',')}`,
+      )
+      .join('|');
+    const people = (snap.personas || []).map((person) => `${person.id}:${person.nombre}:${person.activo}`).join('|');
+    return `${weeks}#${people}`;
+  }
+
+  function adopt(snap) {
+    const semanas = snap?.semanas || [];
+    state.people = snap?.personas || [];
+    state.semanas = semanas;
+    state.weeks = semanas.map(toSummary);
+    const saved = state.selected || preferredWeekKey();
+    const known = semanas.some((week) => week.weekKey === saved);
+    if (known) {
+      state.selected = saved;
+      state.semana = semanas.find((week) => week.weekKey === saved) || null;
+      state.loadingWeek = false;
+    } else if (!state.loadingWeek) {
+      state.selected = semanas[0]?.weekKey || null;
+      state.semana = semanas.find((week) => week.weekKey === state.selected) || null;
+    }
+    if (state.selected && semanas.some((week) => week.weekKey === state.selected)) rememberWeek(state.selected);
+  }
+
+  function editing() {
+    const el = document.activeElement;
+    return Boolean(el && root.contains(el) && el.closest('input, textarea, select'));
+  }
+
+  function renderIfIdle() {
+    if (!root.isConnected) return;
+    if (editing()) {
+      state.deferredRender = true;
+      return;
+    }
+    state.deferredRender = false;
+    render();
+  }
 
   function fold(value) {
     return String(value || '')
@@ -197,7 +274,10 @@ export function bindSemanas() {
 
   function editor() {
     if (!state.semana) {
-      return `<div class="card empty-state">Elegí una semana o importá un JSON en Importar.</div>`;
+      const text = state.loading || state.loadingWeek
+        ? 'Cargando planilla…'
+        : 'Elegí una semana o importá un programa en Importar.';
+      return `<div class="card empty-state">${text}</div>`;
     }
     const s = state.semana;
     const rest = s.slots.filter((x) => !(x.partKey === 'meeting' || String(x.huecoClave).startsWith('meeting|')));
@@ -262,6 +342,8 @@ export function bindSemanas() {
   }
 
   function render() {
+    const listScroll = root.querySelector('.week-list')?.scrollTop || 0;
+    const editorScroll = root.querySelector('.week-editor-pane')?.scrollTop || 0;
     const list = state.weeks
       .map((w) => {
         const current = state.selected === w.weekKey ? 'true' : 'false';
@@ -272,7 +354,7 @@ export function bindSemanas() {
             <strong>${escapeHtml(label)}</strong>
             <span>${escapeHtml(w.bibleReading || '')} · ${escapeHtml(stats)}</span>
           </button>
-          <button class="week-delete" type="button" data-delete-week="${escapeHtml(w.weekKey)}" aria-label="Borrar ${escapeHtml(label)}" title="Borrar semana" ${state.busy ? 'disabled' : ''}>
+          <button class="week-delete" type="button" data-delete-week="${escapeHtml(w.weekKey)}" aria-label="Borrar ${escapeHtml(label)}" title="Borrar semana">
             ${trashIcon()}
           </button>
         </div>`;
@@ -281,11 +363,16 @@ export function bindSemanas() {
 
     root.innerHTML = `
       ${state.error ? errorNotice(state.error) : ''}
+      ${state.syncLabel ? `<p class="save-message">${escapeHtml(state.syncLabel)}</p>` : ''}
       <div class="semanas-layout">
         <div class="week-list">${list || '<p class="empty-state">Sin semanas. Usá Importar.</p>'}</div>
         <div class="week-editor-pane">${editor()}</div>
       </div>
     `;
+    const nextList = root.querySelector('.week-list');
+    const nextEditor = root.querySelector('.week-editor-pane');
+    if (nextList) nextList.scrollTop = listScroll;
+    if (nextEditor) nextEditor.scrollTop = editorScroll;
   }
 
   function setStatus(text, isError) {
@@ -332,16 +419,18 @@ export function bindSemanas() {
     refreshProgress();
     setStatus('Guardando…');
     try {
-      const data = await saveAsignacion(state.selected, huecoClave, next);
-      if (data.ok === false) throw new Error(data.message || data.error);
-      setStatus('Guardado.');
+      await commitAssignment(state.selected, huecoClave, next);
+      if (!slot || String(slot.personaId || '') === String(next || '')) setStatus('Guardado.');
     } catch (error) {
-      if (slot) slot.personaId = previous;
-      if (input) {
-        input.dataset.id = previous || '';
-        input.value = personName(previous);
+      if (slot && String(slot.personaId || '') === String(next || '')) {
+        slot.personaId = previous;
+        if (input && input.dataset.id === String(next || '')) {
+          input.dataset.id = previous || '';
+          input.value = personName(previous);
+        }
+        refreshProgress();
+        touchSnapshot();
       }
-      refreshProgress();
       setStatus(error.message, true);
     }
   }
@@ -452,7 +541,6 @@ export function bindSemanas() {
   }
 
   async function removeWeek(weekKey) {
-    if (state.busy) return;
     const week = state.weeks.find((w) => w.weekKey === weekKey);
     if (!week) return;
     const label = week.dateLabel || weekKey;
@@ -464,64 +552,82 @@ export function bindSemanas() {
     );
     if (!accepted) return;
 
-    const index = state.weeks.findIndex((w) => w.weekKey === weekKey);
-    const wasSelected = state.selected === weekKey;
-    const neighbor = state.weeks[index + 1] || state.weeks[index - 1] || null;
-    state.busy = true;
     state.error = '';
-    render();
+    const { removed, result } = commitWeekDelete(weekKey);
+    if (!removed) return;
     try {
-      const data = await deleteSemana(weekKey);
-      if (data.ok === false) throw new Error(data.message || data.error);
-      state.weeks = state.weeks.filter((w) => w.weekKey !== weekKey);
-      state.busy = false;
-      if (wasSelected) {
-        state.selected = neighbor?.weekKey || null;
-        state.semana = null;
-        render();
-        if (state.selected) await loadWeek(state.selected);
-        return;
-      }
-      render();
+      await result;
     } catch (error) {
-      state.busy = false;
+      restoreWeekLocal(removed);
       state.error = deleteErrorMessage(error);
       render();
     }
   }
 
-  async function loadWeek(weekKey) {
-    if (state.busy) return;
-    state.busy = true;
-    try {
-      const data = await getWorkspace(weekKey);
-      if (data.ok === false) throw new Error(data.message || data.error);
-      if (data.semanas) state.weeks = data.semanas;
-      if (data.personas) state.people = data.personas;
-      state.selected = data.semana?.weekKey || weekKey;
-      state.semana = data.semana || null;
-      state.error = data.semana ? '' : data.message || 'No se pudo abrir esa semana.';
-    } catch (error) {
-      state.error = error.message;
-    } finally {
-      state.busy = false;
+  function showWeek(weekKey) {
+    if (!weekKey) return;
+    if (state.selected === weekKey && state.semana?.weekKey === weekKey) return;
+    state.selected = weekKey;
+    rememberWeek(weekKey);
+    const week = state.semanas.find((item) => item.weekKey === weekKey);
+    if (week?.parts) {
+      state.semana = week;
+      state.error = '';
+      state.loadingWeek = false;
       render();
+      return;
     }
+    state.semana = null;
+    state.loadingWeek = true;
+    state.error = '';
+    render();
+    ensureWeek(weekKey)
+      .then(() => {
+        if (!root.isConnected || state.selected !== weekKey) return;
+        adopt(peekSnapshot());
+        state.loadingWeek = false;
+        renderedFp = fingerprint(peekSnapshot());
+        render();
+      })
+      .catch((error) => {
+        if (!root.isConnected || state.selected !== weekKey) return;
+        state.loadingWeek = false;
+        state.error = error.message || 'No se pudo abrir esa semana.';
+        render();
+      });
   }
 
   async function load() {
+    const cached = await hydrateSnapshot();
+    if (!root.isConnected) return;
+    if (cached?.semanas?.length) {
+      adopt(cached);
+      state.loading = false;
+      state.syncLabel = 'Actualizando…';
+      renderedFp = fingerprint(cached);
+      render();
+    } else {
+      state.loading = true;
+      state.syncLabel = '';
+      render();
+    }
     try {
-      const data = await getWorkspace(state.selected);
-      if (data.ok === false) throw new Error(data.message || data.error);
-      state.weeks = data.semanas || [];
-      state.people = data.personas || [];
-      state.semana = data.semana || null;
-      state.selected = data.semana?.weekKey || state.weeks[0]?.weekKey || null;
-      state.error = data.semana ? '' : data.message || '';
-      render();
+      const fresh = await refreshSnapshot();
+      if (!root.isConnected) return;
+      state.loading = false;
+      state.syncLabel = '';
+      if (fresh?.semanas) {
+        adopt(fresh);
+        renderedFp = fingerprint(fresh);
+      }
+      if (!state.semana && !state.semanas.length) state.error = state.error || '';
+      renderIfIdle();
     } catch (error) {
-      state.error = error.message;
-      render();
+      if (!root.isConnected) return;
+      state.loading = false;
+      if (state.semanas.length) state.syncLabel = 'Sin conexión: se muestran los datos de este dispositivo.';
+      else state.error = error.message;
+      renderIfIdle();
     }
   }
 
@@ -600,7 +706,7 @@ export function bindSemanas() {
     }
     const weekBtn = event.target.closest('[data-week]');
     if (weekBtn) {
-      if (!state.busy) loadWeek(weekBtn.dataset.week);
+      showWeek(weekBtn.dataset.week);
       return;
     }
     const option = event.target.closest('.person-combo-option[data-id]');
@@ -625,8 +731,39 @@ export function bindSemanas() {
     if (next && combo.contains(next)) return;
     window.setTimeout(() => {
       if (!combo.contains(document.activeElement)) closeCombo(combo, true);
+      if (state.deferredRender && !editing()) renderIfIdle();
     }, 0);
   });
 
+  const unsubscribe = subscribeSnapshot((snap) => {
+    if (!root.isConnected) {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisible);
+      return;
+    }
+    if (!snap?.semanas) return;
+    const fp = fingerprint(snap);
+    adopt(snap);
+    if (fp === renderedFp) return;
+    renderedFp = fp;
+    state.loading = false;
+    renderIfIdle();
+  });
+
+  function onVisible() {
+    if (!root.isConnected) {
+      document.removeEventListener('visibilitychange', onVisible);
+      unsubscribe();
+      return;
+    }
+    if (document.visibilityState !== 'visible') return;
+    refreshSnapshot().catch(() => {
+      if (!root.isConnected || !state.semanas.length) return;
+      state.syncLabel = 'Sin conexión: se muestran los datos de este dispositivo.';
+      renderIfIdle();
+    });
+  }
+
+  document.addEventListener('visibilitychange', onVisible);
   load();
 }

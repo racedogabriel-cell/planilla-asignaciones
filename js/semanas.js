@@ -337,42 +337,125 @@ export function bindSemanas() {
     </div>`;
   }
 
+  const MONTHS = [
+    'enero',
+    'febrero',
+    'marzo',
+    'abril',
+    'mayo',
+    'junio',
+    'julio',
+    'agosto',
+    'septiembre',
+    'octubre',
+    'noviembre',
+    'diciembre',
+  ];
+
+  function dateParts(iso) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!match) return null;
+    return { y: Number(match[1]), m: Number(match[2]), d: Number(match[3]) };
+  }
+
+  function tabLabel(week) {
+    const start = dateParts(week.startDate);
+    const end = dateParts(week.endDate);
+    if (!start || !end) return week.dateLabel || week.weekKey;
+    const startMonth = MONTHS[start.m - 1];
+    const endMonth = MONTHS[end.m - 1];
+    if (start.y === end.y && start.m === end.m) return `${start.d}-${end.d} ${startMonth.slice(0, 3)}`;
+    if (start.y === end.y) return `${start.d} ${startMonth.slice(0, 3)}–${end.d} ${endMonth.slice(0, 3)}`;
+    return `${start.d} ${startMonth.slice(0, 3)} ${start.y} – ${end.d} ${endMonth.slice(0, 3)} ${end.y}`;
+  }
+
+  function spokenWeek(week) {
+    const start = dateParts(week.startDate);
+    const end = dateParts(week.endDate);
+    if (!start || !end) {
+      const same = String(week.dateLabel || '').match(
+        /^(\d+)\s*[-–—]\s*(\d+)\s+de\s+([a-záéíóúñ]+)(?:\s+de\s+20\d{2})?$/i,
+      );
+      if (same) return `Semana del ${same[1]} al ${same[2]} de ${same[3].toLowerCase()}`;
+      return week.dateLabel ? `Semana del ${week.dateLabel}` : 'Semana';
+    }
+    const startMonth = MONTHS[start.m - 1];
+    const endMonth = MONTHS[end.m - 1];
+    if (start.y === end.y && start.m === end.m) return `Semana del ${start.d} al ${end.d} de ${startMonth}`;
+    if (start.y === end.y) return `Semana del ${start.d} de ${startMonth} al ${end.d} de ${endMonth}`;
+    return `Semana del ${start.d} de ${startMonth} de ${start.y} al ${end.d} de ${endMonth} de ${end.y}`;
+  }
+
   function trashIcon() {
     return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M9 3.2h6l.8 1.6H20v1.7H4V4.8h4.2L9 3.2zm-2.2 5h10.4l-.8 11.1a1.4 1.4 0 0 1-1.4 1.3H8.99a1.4 1.4 0 0 1-1.4-1.3L6.8 8.2zM10 10.2v7.1h1.6v-7.1H10zm3.4 0v7.1H15v-7.1h-1.6z"/></svg>`;
   }
 
-  function render() {
-    const listScroll = root.querySelector('.week-list')?.scrollTop || 0;
-    const editorScroll = root.querySelector('.week-editor-pane')?.scrollTop || 0;
-    const list = state.weeks
-      .map((w) => {
-        const current = state.selected === w.weekKey ? 'true' : 'false';
-        const stats = `${w.filledCount || 0} / ${w.slotCount || 0}`;
-        const label = w.dateLabel || w.weekKey;
-        return `<div class="week-item" aria-current="${current}">
-          <button class="week-item-select" type="button" data-week="${escapeHtml(w.weekKey)}">
+  function chevron(direction) {
+    const path = direction < 0 ? 'M14.7 5.3 8.2 12l6.5 6.7' : 'M9.3 5.3 15.8 12l-6.5 6.7';
+    return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${path}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+
+  function weekSwitcher() {
+    if (!state.weeks.length) {
+      const text = state.loading ? 'Cargando planilla…' : 'Sin semanas. Usá Importar.';
+      return `<p class="empty-state">${text}</p>`;
+    }
+    const index = Math.max(0, state.weeks.findIndex((week) => week.weekKey === state.selected));
+    const current = state.weeks[index];
+    const tabs = state.weeks
+      .map((week) => {
+        const selected = week.weekKey === state.selected ? 'true' : 'false';
+        const label = tabLabel(week);
+        const stats = `${week.filledCount || 0} / ${week.slotCount || 0}`;
+        return `<div class="week-tab" aria-current="${selected}">
+          <button class="week-tab-select" type="button" data-week="${escapeHtml(week.weekKey)}">
             <strong>${escapeHtml(label)}</strong>
-            <span>${escapeHtml(w.bibleReading || '')} · ${escapeHtml(stats)}</span>
+            <span data-week-stats="${escapeHtml(week.weekKey)}">${escapeHtml(stats)}</span>
           </button>
-          <button class="week-delete" type="button" data-delete-week="${escapeHtml(w.weekKey)}" aria-label="Borrar ${escapeHtml(label)}" title="Borrar semana">
+          <button class="week-delete" type="button" data-delete-week="${escapeHtml(week.weekKey)}" aria-label="Borrar ${escapeHtml(label)}" title="Borrar semana">
             ${trashIcon()}
           </button>
         </div>`;
       })
       .join('');
+    const reading = current?.bibleReading ? `${current.bibleReading} · ` : '';
+    const stats = `${current?.filledCount || 0} / ${current?.slotCount || 0}`;
+    return `<div class="week-tabs" aria-label="Semanas">${tabs}</div>
+      <div class="week-pager">
+        <button class="week-step" type="button" data-week-step="-1" aria-label="Semana anterior" ${index <= 0 ? 'disabled' : ''}>
+          ${chevron(-1)}
+        </button>
+        <div class="week-pager-copy">
+          <strong>${escapeHtml(spokenWeek(current))}</strong>
+          <span>${escapeHtml(reading)}<span data-week-stats="${escapeHtml(current.weekKey)}">${escapeHtml(stats)}</span></span>
+          <button class="week-delete" type="button" data-delete-week="${escapeHtml(current.weekKey)}" aria-label="Borrar ${escapeHtml(spokenWeek(current))}" title="Borrar semana">
+            ${trashIcon()}
+          </button>
+        </div>
+        <button class="week-step" type="button" data-week-step="1" aria-label="Semana siguiente" ${index >= state.weeks.length - 1 ? 'disabled' : ''}>
+          ${chevron(1)}
+        </button>
+      </div>`;
+  }
 
+  function render() {
+    const editorScroll = root.querySelector('.week-editor-pane')?.scrollTop || 0;
     root.innerHTML = `
       ${state.error ? errorNotice(state.error) : ''}
       ${state.syncLabel ? `<p class="save-message">${escapeHtml(state.syncLabel)}</p>` : ''}
       <div class="semanas-layout">
-        <div class="week-list">${list || '<p class="empty-state">Sin semanas. Usá Importar.</p>'}</div>
+        <div class="week-switcher">${weekSwitcher()}</div>
         <div class="week-editor-pane">${editor()}</div>
       </div>
     `;
-    const nextList = root.querySelector('.week-list');
     const nextEditor = root.querySelector('.week-editor-pane');
-    if (nextList) nextList.scrollTop = listScroll;
     if (nextEditor) nextEditor.scrollTop = editorScroll;
+    const tabs = root.querySelector('.week-tabs');
+    const currentTab = tabs?.querySelector('[aria-current="true"]');
+    if (tabs && currentTab) {
+      const left = currentTab.offsetLeft - (tabs.clientWidth - currentTab.offsetWidth) / 2;
+      tabs.scrollLeft = Math.max(0, left);
+    }
   }
 
   function setStatus(text, isError) {
@@ -394,10 +477,10 @@ export function bindSemanas() {
     }
     const week = state.weeks.find((w) => w.weekKey === state.selected);
     if (week) week.filledCount = filled;
-    const item = root.querySelector(`[data-week="${CSS.escape(state.selected || '')}"] span`);
-    if (item && week) {
-      item.textContent = `${week.bibleReading || ''} · ${filled} / ${week.slotCount || total}`;
-    }
+    const stats = `${filled} / ${week?.slotCount || total}`;
+    root.querySelectorAll('[data-week-stats]').forEach((item) => {
+      if (item.dataset.weekStats === state.selected) item.textContent = stats;
+    });
     root.querySelectorAll('.assignment-row').forEach((row) => {
       const input = row.querySelector('.person-combo-input');
       row.classList.toggle('is-pending', !input?.dataset.id);
@@ -702,6 +785,13 @@ export function bindSemanas() {
     if (deleteBtn) {
       event.preventDefault();
       removeWeek(deleteBtn.dataset.deleteWeek);
+      return;
+    }
+    const stepBtn = event.target.closest('[data-week-step]');
+    if (stepBtn && !stepBtn.disabled) {
+      const index = state.weeks.findIndex((week) => week.weekKey === state.selected);
+      const next = state.weeks[index + Number(stepBtn.dataset.weekStep)];
+      if (next) showWeek(next.weekKey);
       return;
     }
     const weekBtn = event.target.closest('[data-week]');

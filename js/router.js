@@ -1,4 +1,4 @@
-import { semanasView, bindSemanas } from './semanas.js?v=4';
+import { semanasView, bindSemanas } from './semanas.js?v=6';
 import { personasView, bindPersonas } from './personas.js?v=4';
 import { importarView, bindImportar } from './importar.js?v=4';
 import { imprimirView, bindImprimir } from './imprimir.js';

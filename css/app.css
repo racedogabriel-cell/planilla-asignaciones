@@ -421,6 +421,10 @@
   .week-tabs { display: none; }
   .week-pager { display: flex; }
   .week-editor-pane { max-height: none; }
+  .week-heading,
+  .week-program .toolbar { display: none; }
+  .week-program.card { padding-top: 10px; }
+  .week-program > .section-banner:first-of-type { margin-top: 0; }
   .assignment-row {
     grid-template-columns: 72px minmax(0, 1fr);
     gap: 4px;

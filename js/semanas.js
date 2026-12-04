@@ -680,6 +680,12 @@ export function bindSemanas() {
       });
   }
 
+  function stepWeek(delta) {
+    const index = state.weeks.findIndex((week) => week.weekKey === state.selected);
+    const next = state.weeks[index + delta];
+    if (next) showWeek(next.weekKey);
+  }
+
   async function load() {
     const cached = await hydrateSnapshot();
     if (!root.isConnected) return;
@@ -789,9 +795,7 @@ export function bindSemanas() {
     }
     const stepBtn = event.target.closest('[data-week-step]');
     if (stepBtn && !stepBtn.disabled) {
-      const index = state.weeks.findIndex((week) => week.weekKey === state.selected);
-      const next = state.weeks[index + Number(stepBtn.dataset.weekStep)];
-      if (next) showWeek(next.weekKey);
+      stepWeek(Number(stepBtn.dataset.weekStep));
       return;
     }
     const weekBtn = event.target.closest('[data-week]');
@@ -812,6 +816,47 @@ export function bindSemanas() {
       closeOtherCombos(combo);
       if (!combo.classList.contains('is-open')) openCombo(combo, queryForOpen(input));
     }
+  });
+
+  let swipe = null;
+
+  function swipeBlocked(target) {
+    return Boolean(target.closest('input, textarea, select, button, a, .week-tabs, .person-combo'));
+  }
+
+  root.addEventListener('touchstart', (event) => {
+    if (event.touches.length !== 1 || swipeBlocked(event.target)) {
+      swipe = null;
+      return;
+    }
+    const touch = event.touches[0];
+    swipe = { x: touch.clientX, y: touch.clientY, axis: '' };
+  }, { passive: true });
+
+  root.addEventListener('touchmove', (event) => {
+    if (!swipe || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - swipe.x;
+    const dy = touch.clientY - swipe.y;
+    if (!swipe.axis && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
+      swipe.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    }
+  }, { passive: true });
+
+  root.addEventListener('touchend', (event) => {
+    if (!swipe) return;
+    const gesture = swipe;
+    swipe = null;
+    const touch = event.changedTouches[0];
+    const dx = touch.clientX - gesture.x;
+    const dy = touch.clientY - gesture.y;
+    const horizontal = gesture.axis === 'x' || (gesture.axis !== 'y' && Math.abs(dx) > Math.abs(dy));
+    if (!horizontal || Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy)) return;
+    stepWeek(dx < 0 ? 1 : -1);
+  }, { passive: true });
+
+  root.addEventListener('touchcancel', () => {
+    swipe = null;
   });
 
   root.addEventListener('focusout', (event) => {

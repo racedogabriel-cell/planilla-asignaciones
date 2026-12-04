@@ -1,4 +1,4 @@
-import { navItems, renderRoute } from './router.js?v=6';
+import { navItems, renderRoute } from './router.js?v=7';
 
 const nav = document.querySelector('#primary-navigation');
 nav.innerHTML = navItems

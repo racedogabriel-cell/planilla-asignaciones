@@ -428,10 +428,10 @@ export function bindSemanas() {
         <div class="week-pager-copy">
           <strong>${escapeHtml(spokenWeek(current))}</strong>
           <span>${escapeHtml(reading)}<span data-week-stats="${escapeHtml(current.weekKey)}">${escapeHtml(stats)}</span></span>
-          <button class="week-delete" type="button" data-delete-week="${escapeHtml(current.weekKey)}" aria-label="Borrar ${escapeHtml(spokenWeek(current))}" title="Borrar semana">
-            ${trashIcon()}
-          </button>
         </div>
+        <button class="week-delete" type="button" data-delete-week="${escapeHtml(current.weekKey)}" aria-label="Borrar ${escapeHtml(spokenWeek(current))}" title="Borrar semana">
+          ${trashIcon()}
+        </button>
         <button class="week-step" type="button" data-week-step="1" aria-label="Semana siguiente" ${index >= state.weeks.length - 1 ? 'disabled' : ''}>
           ${chevron(1)}
         </button>

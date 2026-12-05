@@ -241,13 +241,13 @@
   line-height: 1.25;
   border-radius: 6px;
   min-height: 28px;
-  background: #f4f8f5;
-  border-color: #d5e3d8;
+  background: #e5f2e7;
+  border-color: #b7d4bb;
 }
 
 .assignment-row.is-pending .person-combo-input.field {
-  background: #fbf7f2;
-  border-color: #e6dccb;
+  background: #f6e6c8;
+  border-color: #d7b98a;
 }
 
 .week-program .person-combo-input.field:focus {

@@ -1,6 +1,6 @@
-import { semanasView, bindSemanas } from './semanas.js?v=8';
-import { personasView, bindPersonas } from './personas.js?v=4';
-import { importarView, bindImportar } from './importar.js?v=4';
+import { semanasView, bindSemanas } from './semanas.js?v=12';
+import { personasView, bindPersonas } from './personas.js?v=5';
+import { importarView, bindImportar } from './importar.js?v=5';
 import { imprimirView, bindImprimir } from './imprimir.js';
 import { configuracionView, bindConfiguracion } from './configuracion.js';
 

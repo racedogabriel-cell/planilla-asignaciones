@@ -63,6 +63,31 @@ async function idbSet(key, value) {
   }
 }
 
+export async function saveWeekPresentations(entries) {
+  for (const entry of entries || []) {
+    if (!entry?.weekKey || !entry.presentation) continue;
+    await idbSet(`wb:${entry.weekKey}`, entry.presentation);
+  }
+}
+
+export async function loadWeekPresentation(weekKey) {
+  if (!weekKey) return null;
+  try {
+    return (await idbGet(`wb:${weekKey}`)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteWeekPresentation(weekKey) {
+  if (!weekKey) return;
+  try {
+    await idbDelete(`wb:${weekKey}`);
+  } catch {
+    /* la planilla igual puede borrarse */
+  }
+}
+
 async function idbDelete(key) {
   const db = await openDb();
   try {

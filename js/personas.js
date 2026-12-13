@@ -11,7 +11,7 @@ import {
   setPersonaActivo,
   updatePersona,
 } from './sheets.js?v=4';
-import { patchPersona } from './store.js?v=4';
+import { patchPersona } from './store.js?v=5';
 import { categoryLabel, escapeHtml, errorNotice, setupNotice } from './dom.js';
 
 function emptyDraft() {

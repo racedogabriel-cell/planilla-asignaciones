@@ -8,8 +8,10 @@ import { isEndpointConfigured } from './sheets.js?v=4';
 import {
   commitAssignment,
   commitWeekDelete,
+  deleteWeekPresentation,
   ensureWeek,
   hydrateSnapshot,
+  loadWeekPresentation,
   peekSnapshot,
   preferredWeekKey,
   refreshSnapshot,
@@ -17,7 +19,7 @@ import {
   restoreWeekLocal,
   subscribeSnapshot,
   touchSnapshot,
-} from './store.js?v=4';
+} from './store.js?v=5';
 import { sectionClass, sectionLabel } from './slots.js';
 import { escapeHtml, errorNotice, setupNotice } from './dom.js';
 
@@ -25,7 +27,11 @@ export function semanasView() {
   return `<div id="semanas-root"></div>`;
 }
 
+let refKeyHandler = null;
+
 export function bindSemanas() {
+  if (refKeyHandler) document.removeEventListener('keydown', refKeyHandler);
+  refKeyHandler = null;
   const root = document.querySelector('#semanas-root');
   if (!root) return;
 
@@ -33,6 +39,14 @@ export function bindSemanas() {
     root.innerHTML = setupNotice('Configurá js/config.js para listar semanas.');
     return;
   }
+
+  refKeyHandler = (event) => {
+    if (event.key !== 'Escape' || !root.isConnected) return;
+    const win = root.querySelector('[data-ref-window]');
+    if (!win || win.hidden) return;
+    win.hidden = true;
+  };
+  document.addEventListener('keydown', refKeyHandler);
 
   const state = {
     weeks: [],
@@ -46,6 +60,9 @@ export function bindSemanas() {
     loadingWeek: false,
     syncLabel: '',
     deferredRender: false,
+    presentation: null,
+    presentationKey: '',
+    presentationToken: 0,
   };
 
   let renderedFp = '';
@@ -91,6 +108,22 @@ export function bindSemanas() {
       state.semana = semanas.find((week) => week.weekKey === state.selected) || null;
     }
     if (state.selected && semanas.some((week) => week.weekKey === state.selected)) rememberWeek(state.selected);
+    ensurePresentation(state.semana?.weekKey || '');
+  }
+
+  function ensurePresentation(weekKey) {
+    if (!weekKey || state.presentationKey === weekKey) return;
+    state.presentationKey = weekKey;
+    state.presentation = null;
+    const token = ++state.presentationToken;
+    loadWeekPresentation(weekKey)
+      .then((data) => {
+        if (!root.isConnected || token !== state.presentationToken) return;
+        if (state.semana?.weekKey !== weekKey) return;
+        state.presentation = data;
+        if (data) renderIfIdle();
+      })
+      .catch(() => {});
   }
 
   function editing() {
@@ -169,13 +202,130 @@ export function bindSemanas() {
     return number != null && number !== '' ? `Canción ${number}` : 'Canción';
   }
 
+  function songCueHtml(slot, number) {
+    const runs = state.presentation?.songs?.[slot]?.runs;
+    if (!runs?.length) return escapeHtml(songLabel(number));
+    const kept = [];
+    let text = '';
+    for (const run of runs) {
+      kept.push(run);
+      text += run.t;
+      if (/Canci[oó]n\s+\d+\s*$/i.test(text)) break;
+    }
+    return runsHtml(kept);
+  }
+
+  function runsHtml(runs) {
+    const groups = [];
+    (runs || []).forEach((run) => {
+      const key = run.k || '';
+      const prev = groups.at(-1);
+      if (prev && key && prev.k === key) prev.runs.push({ ...run });
+      else groups.push({ k: key, runs: [{ ...run }] });
+    });
+    return groups
+      .map((group) => {
+        const pieces = group.runs.map((run) => ({ ...run }));
+        let before = '';
+        let after = '';
+        if (group.k && pieces.length) {
+          const lead = /^\s+/.exec(pieces[0].t);
+          if (lead) {
+            before = escapeHtml(lead[0]);
+            pieces[0].t = pieces[0].t.slice(lead[0].length);
+          }
+          const last = pieces[pieces.length - 1];
+          const trail = /\s+$/.exec(last.t);
+          if (trail && trail[0].length < last.t.length) {
+            after = escapeHtml(trail[0]);
+            last.t = last.t.slice(0, -trail[0].length);
+          }
+        }
+        const inner = pieces
+          .filter((run) => run.t)
+          .map((run) => {
+            let html = escapeHtml(run.t);
+            if (run.b) html = `<strong>${html}</strong>`;
+            if (run.i) html = `<em>${html}</em>`;
+            return html;
+          })
+          .join('');
+        if (!group.k || !inner) return before + inner + after;
+        return `${before}<button type="button" class="cite-link" data-cite="${escapeHtml(group.k)}">${inner}</button>${after}`;
+      })
+      .join('');
+  }
+
+  function paragraphHtml(paragraph) {
+    const cls = ['part-copy'];
+    if (paragraph.bullet) cls.push('is-bullet');
+    if (paragraph.question) cls.push('is-question');
+    if (paragraph.gap) cls.push('has-gap');
+    return `<p class="${cls.join(' ')}">${runsHtml(paragraph.runs)}</p>`;
+  }
+
+  function photoHtml(image, index, total) {
+    if (!image?.src?.startsWith('data:image')) return '';
+    const badge = total > 1 ? `<span class="part-photo-index">${index + 1}</span>` : '';
+    return `<figure class="part-photo">${badge}<img src="${image.src}" alt="${escapeHtml(image.alt || '')}"></figure>`;
+  }
+
   function partMeta(part) {
     const text = String(part.detailText || '')
-      .replace(/\(\s*\d+\s*mins?\.?\s*\)/gi, '')
+      .replace(/\(\s*\d+\s*mins?\.?\s*\)/gi, ' ')
+      .replace(/\bRespuesta\b/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!text || text.length > 140) return '';
-    return `<div class="part-detail">${escapeHtml(text)}</div>`;
+    if (!text) return '';
+    return `<p class="part-copy">${escapeHtml(text)}</p>`;
+  }
+
+  function partVisual(part) {
+    const rich = state.presentation?.parts?.[String(part.number ?? '')];
+    if (!rich) return { above: '', body: partMeta(part) };
+    const above = rich.above || [];
+    const blocks = rich.blocks || [];
+    const total = above.length + blocks.filter((block) => block.t === 'img').length;
+    let index = 0;
+    return {
+      above: above.map((image) => photoHtml(image, index++, total)).join(''),
+      body: blocks
+        .map((block) => (block.t === 'img' ? photoHtml(block, index++, total) : paragraphHtml(block)))
+        .join(''),
+    };
+  }
+
+  function referenceWindow() {
+    return `<div class="ref-window" data-ref-window hidden>
+      <div class="ref-window-bar">
+        <strong data-ref-title>Referencia</strong>
+        <button type="button" class="ref-window-close" data-ref-close aria-label="Cerrar">×</button>
+      </div>
+      <div class="ref-window-body" data-ref-body></div>
+      <p class="ref-window-actions"><a class="button button-secondary" data-ref-open hidden target="_blank" rel="noopener noreferrer">Abrir en el navegador</a></p>
+    </div>`;
+  }
+
+  function openReference(key) {
+    const cite = state.presentation?.citations?.[key];
+    const win = root.querySelector('[data-ref-window]');
+    if (!cite || !win) return;
+    closeOtherCombos(null);
+    win.querySelector('[data-ref-title]').textContent = cite.heading || 'Referencia';
+    const paragraphs = cite.paragraphs || [];
+    win.querySelector('[data-ref-body]').innerHTML = paragraphs.length
+      ? paragraphs.map(paragraphHtml).join('')
+      : `<p class="part-copy">${escapeHtml(cite.url || 'Esta referencia no trae texto en el archivo.')}</p>`;
+    const link = win.querySelector('[data-ref-open]');
+    if (cite.url) {
+      link.href = cite.url;
+      link.hidden = false;
+    } else {
+      link.hidden = true;
+      link.removeAttribute('href');
+    }
+    win.hidden = false;
+    win.querySelector('[data-ref-body]').scrollTop = 0;
   }
 
   function partSlotsHtml(slots) {
@@ -298,17 +448,19 @@ export function bindSemanas() {
         let prefix = '';
         if (part.sectionType && part.sectionType !== lastSection) {
           if (part.sectionType === 'LivingAsChristians') {
-            prefix += `<p class="program-cue">${escapeHtml(songLabel(s.middleSongNumber))}</p>`;
+            prefix += `<p class="program-cue">${songCueHtml('middle', s.middleSongNumber)}</p>`;
           }
           lastSection = part.sectionType;
           prefix += `<div class="section-banner ${sectionClass(part.sectionType)}">${escapeHtml(sectionLabel(part.sectionType))}</div>`;
         }
         const mins = part.durationMinutes != null ? ` (${part.durationMinutes} min)` : '';
+        const visual = partVisual(part);
         return `${prefix}<div class="part-block">
+          ${visual.above}
           <div class="part-head">
             <h3>${part.number ? `${part.number}. ` : ''}${escapeHtml(part.title || '')}${escapeHtml(mins)}</h3>
           </div>
-          ${partMeta(part)}
+          ${visual.body}
           ${partSlotsHtml(slots)}
         </div>`;
       })
@@ -328,10 +480,10 @@ export function bindSemanas() {
       <div class="section-banner is-treasures">REUNIÓN</div>
       ${picker(meetingSlot('Chairman'), 'meeting')}
       ${picker(meetingSlot('AuxiliaryCounselor'), 'meeting')}
-      <p class="program-cue">${escapeHtml(songLabel(s.openingSongNumber))}  ·  Oración inicial</p>
+      <p class="program-cue">${songCueHtml('opening', s.openingSongNumber)}  ·  Oración inicial</p>
       ${picker(meetingSlot('OpeningPrayer'), 'meeting')}
       ${partsHtml}
-      <p class="program-cue is-closing">${escapeHtml(`Palabras de conclusión  ·  ${songLabel(s.closingSongNumber)}  ·  Oración final`)}</p>
+      <p class="program-cue is-closing">Palabras de conclusión  ·  ${songCueHtml('closing', s.closingSongNumber)}  ·  Oración final</p>
       ${picker(meetingSlot('ClosingPrayer'), 'meeting')}
       <p class="save-message" data-save-status></p>
     </div>`;
@@ -438,8 +590,10 @@ export function bindSemanas() {
       </div>`;
   }
 
+  let enterAtTop = false;
+
   function render() {
-    const editorScroll = root.querySelector('.week-editor-pane')?.scrollTop || 0;
+    const editorScroll = enterAtTop ? 0 : root.querySelector('.week-editor-pane')?.scrollTop || 0;
     root.innerHTML = `
       ${state.error ? errorNotice(state.error) : ''}
       ${state.syncLabel ? `<p class="save-message">${escapeHtml(state.syncLabel)}</p>` : ''}
@@ -447,9 +601,18 @@ export function bindSemanas() {
         <div class="week-switcher">${weekSwitcher()}</div>
         <div class="week-editor-pane">${editor()}</div>
       </div>
+      ${referenceWindow()}
     `;
     const nextEditor = root.querySelector('.week-editor-pane');
     if (nextEditor) nextEditor.scrollTop = editorScroll;
+    if (enterAtTop) {
+      enterAtTop = false;
+      const switcher = root.querySelector('.week-switcher');
+      if (switcher) {
+        const top = switcher.getBoundingClientRect().top + window.scrollY - 8;
+        if (window.scrollY > top) window.scrollTo(0, Math.max(0, top));
+      }
+    }
     const tabs = root.querySelector('.week-tabs');
     const currentTab = tabs?.querySelector('[aria-current="true"]');
     if (tabs && currentTab) {
@@ -640,6 +803,7 @@ export function bindSemanas() {
     if (!removed) return;
     try {
       await result;
+      await deleteWeekPresentation(weekKey);
     } catch (error) {
       restoreWeekLocal(removed);
       state.error = deleteErrorMessage(error);
@@ -657,6 +821,7 @@ export function bindSemanas() {
       state.semana = week;
       state.error = '';
       state.loadingWeek = false;
+      ensurePresentation(weekKey);
       render();
       return;
     }
@@ -787,6 +952,17 @@ export function bindSemanas() {
   }
 
   root.addEventListener('click', (event) => {
+    const cite = event.target.closest('[data-cite]');
+    if (cite) {
+      event.preventDefault();
+      openReference(cite.dataset.cite);
+      return;
+    }
+    if (event.target.closest('[data-ref-close]')) {
+      const win = root.querySelector('[data-ref-window]');
+      if (win) win.hidden = true;
+      return;
+    }
     const deleteBtn = event.target.closest('[data-delete-week]');
     if (deleteBtn) {
       event.preventDefault();
@@ -819,18 +995,50 @@ export function bindSemanas() {
   });
 
   let swipe = null;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   function swipeBlocked(target) {
-    return Boolean(target.closest('input, textarea, select, button, a, .week-tabs, .person-combo'));
+    return Boolean(
+      target.closest('input, textarea, select, button, a, .week-tabs, .week-pager, .person-combo, .ref-window'),
+    );
+  }
+
+  function weekCard() {
+    return root.querySelector('.week-program');
+  }
+
+  function weekNeighbor(delta) {
+    const index = state.weeks.findIndex((week) => week.weekKey === state.selected);
+    return state.weeks[index + delta] || null;
+  }
+
+  function canStartSwipe(target) {
+    if (!state.semana || state.weeks.length < 2) return false;
+    if (!target.closest('.week-editor-pane')) return false;
+    if (root.querySelector('.person-combo.is-open')) return false;
+    const ref = root.querySelector('[data-ref-window]');
+    if (ref && !ref.hidden) return false;
+    return !swipeBlocked(target);
+  }
+
+  function placeCard(card, x, animate) {
+    if (!card) return;
+    card.style.transition = animate && !reduceMotion ? 'transform 260ms cubic-bezier(.22, .7, .25, 1)' : 'none';
+    card.style.transform = x ? `translate3d(${Math.round(x)}px,0,0)` : '';
   }
 
   root.addEventListener('touchstart', (event) => {
-    if (event.touches.length !== 1 || swipeBlocked(event.target)) {
+    if (event.touches.length !== 1 || !canStartSwipe(event.target)) {
       swipe = null;
       return;
     }
     const touch = event.touches[0];
-    swipe = { x: touch.clientX, y: touch.clientY, axis: '' };
+    swipe = {
+      x: touch.clientX,
+      y: touch.clientY,
+      t: event.timeStamp,
+      axis: '',
+    };
   }, { passive: true });
 
   root.addEventListener('touchmove', (event) => {
@@ -838,25 +1046,67 @@ export function bindSemanas() {
     const touch = event.touches[0];
     const dx = touch.clientX - swipe.x;
     const dy = touch.clientY - swipe.y;
-    if (!swipe.axis && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
-      swipe.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    if (!swipe.axis) {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      swipe.axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
     }
-  }, { passive: true });
+    if (swipe.axis !== 'x') return;
+    if (event.cancelable) event.preventDefault();
+    const card = weekCard();
+    const dir = dx < 0 ? 1 : -1;
+    const offset = weekNeighbor(dir) ? dx : dx * 0.22;
+    placeCard(card, offset, false);
+  }, { passive: false });
 
-  root.addEventListener('touchend', (event) => {
+  function finishSwipe(event) {
     if (!swipe) return;
     const gesture = swipe;
     swipe = null;
+    const card = weekCard();
+    if (!card || gesture.axis !== 'x') {
+      placeCard(card, 0, true);
+      return;
+    }
     const touch = event.changedTouches[0];
     const dx = touch.clientX - gesture.x;
-    const dy = touch.clientY - gesture.y;
-    const horizontal = gesture.axis === 'x' || (gesture.axis !== 'y' && Math.abs(dx) > Math.abs(dy));
-    if (!horizontal || Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy)) return;
-    stepWeek(dx < 0 ? 1 : -1);
-  }, { passive: true });
+    const elapsed = Math.max(1, event.timeStamp - gesture.t);
+    const velocity = dx / elapsed;
+    const width = card.getBoundingClientRect().width || 320;
+    const threshold = Math.min(88, width * 0.22);
+    const dir = dx < 0 ? 1 : -1;
+    const flung = Math.abs(dx) > 28 && Math.abs(velocity) > 0.45 && elapsed < 420 && Math.sign(velocity) === Math.sign(dx);
+    const commit = (Math.abs(dx) >= threshold || flung) && weekNeighbor(dir);
+    if (!commit) {
+      placeCard(card, 0, true);
+      return;
+    }
+    if (reduceMotion) {
+      enterAtTop = true;
+      stepWeek(dir);
+      return;
+    }
+    const target = dir > 0 ? -width : width;
+    placeCard(card, target, true);
+    let settled = false;
+    const go = () => {
+      if (settled) return;
+      settled = true;
+      enterAtTop = true;
+      stepWeek(dir);
+      const next = weekCard();
+      if (!next) return;
+      placeCard(next, dir > 0 ? Math.min(72, width * 0.16) : -Math.min(72, width * 0.16), false);
+      requestAnimationFrame(() => placeCard(next, 0, true));
+    };
+    card.addEventListener('transitionend', go, { once: true });
+    window.setTimeout(go, 320);
+  }
 
+  root.addEventListener('touchend', finishSwipe);
   root.addEventListener('touchcancel', () => {
+    const card = weekCard();
     swipe = null;
+    placeCard(card, 0, true);
   });
 
   root.addEventListener('focusout', (event) => {

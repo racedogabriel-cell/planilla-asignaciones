@@ -1,7 +1,8 @@
 /**
  * Parser EPUB de la Guía de actividades (Vida y Ministerio).
  * Port del escritorio Vmc.Infrastructure.Epub.EpubParser.
- * No persiste el EPUB ni el XHTML: solo el JSON de programa.
+ * No persiste el EPUB ni el XHTML. A Sheets va el JSON de programa.
+ * Las fotos y el texto de las citas viajan aparte, solo en este dispositivo.
  */
 import JSZip from 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
 
@@ -232,6 +233,254 @@ function isoDate(year, month, day) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+function insideDump(el) {
+  return Boolean(el.closest('aside, .groupExt, .extScrpCite, .extPubRef, header, .dc-screenReaderText'));
+}
+
+function linkKey(href, scope, citations) {
+  const raw = String(href || '').trim();
+  if (!raw || raw.startsWith('#')) {
+    const hash = raw.slice(1);
+    return hashKey(hash, scope, raw);
+  }
+  if (/^https?:/i.test(raw)) {
+    const key = `u:${raw}`;
+    if (citations && !citations[key]) {
+      citations[key] = {
+        heading: /VIDEO/i.test(raw) ? 'Video' : 'Enlace',
+        url: raw,
+        paragraphs: [],
+      };
+    }
+    return key;
+  }
+  const hash = raw.includes('#') ? raw.split('#').pop() : '';
+  return hashKey(hash, scope, raw);
+}
+
+function hashKey(hash, scope, raw) {
+  if (!hash) return '';
+  if (hash.startsWith('pcitation')) return `p:${hash}`;
+  if (!hash.startsWith('citation')) return '';
+  if (scope === 'extracted' || raw.includes('-extracted')) return `x:${hash}`;
+  return `w:${hash}`;
+}
+
+function packRun(run) {
+  const packed = { t: run.t };
+  if (run.i) packed.i = 1;
+  if (run.b) packed.b = 1;
+  if (run.k) packed.k = run.k;
+  return packed;
+}
+
+function runsFrom(el, scope, citations) {
+  const runs = [];
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('.dc-screenReaderText, textarea, .pageNum')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  while (walker.nextNode()) {
+    const text = walker.currentNode.nodeValue.replace(/\u00a0|\u202f/g, ' ').replace(/\s+/g, ' ');
+    if (!text.trim()) {
+      if (text && runs.length) runs.push({ t: ' ', i: false, b: false, k: '' });
+      continue;
+    }
+    const parent = walker.currentNode.parentElement;
+    const link = parent.closest('a[href]');
+    const key = link ? linkKey(link.getAttribute('href'), scope, citations) : '';
+    const italic = Boolean(parent.closest('em, i'));
+    const bold = Boolean(parent.closest('strong, b'));
+    const prev = runs.at(-1);
+    if (prev && prev.i === italic && prev.b === bold && prev.k === key) prev.t += text;
+    else runs.push({ t: text, i: italic, b: bold, k: key });
+  }
+  if (runs[0]) runs[0].t = runs[0].t.replace(/^\s+/, '');
+  if (runs.length) runs[runs.length - 1].t = runs[runs.length - 1].t.replace(/\s+$/, '');
+  return runs.filter((run) => run.t).map(packRun);
+}
+
+function plainOf(runs) {
+  return (runs || []).map((run) => run.t).join('').trim();
+}
+
+function paragraphFrom(el, scope, citations) {
+  const runs = runsFrom(el, scope, citations);
+  const leading = runs[0] ? /^\(\s*\d+\s*mins?\.?\s*\)\s*/i.exec(runs[0].t) : null;
+  if (leading) {
+    runs[0].t = runs[0].t.slice(leading[0].length);
+    if (!runs[0].t) runs.shift();
+  }
+  const plain = plainOf(runs);
+  if (!plain) return null;
+  const paragraph = { runs };
+  if (el.closest('li') && !el.closest('ol')) paragraph.bullet = 1;
+  if (plain.startsWith('¿')) paragraph.question = 1;
+  return paragraph;
+}
+
+function citationHeading(el) {
+  const title = el.querySelector('h1');
+  if (title) return cleanText(title.textContent);
+  const context = el.querySelector('.contextTtl');
+  if (context) return cleanText(context.textContent);
+  const strong = el.querySelector('a[href^="#"] strong, a[href*="#pcitation"] strong, strong');
+  return cleanText(strong?.textContent || '').replace(/^\^+/, '').replace(/\*/g, '').trim();
+}
+
+function citationParagraphs(el, scope, citations) {
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll('aside, .groupExt, .extScrpCite').forEach((node) => node.remove());
+  clone.querySelectorAll('a[href^="#citationsource"], a[href*="#pcitationsource"]').forEach((anchor) => anchor.remove());
+  clone.querySelectorAll('[id^="pcitation"]').forEach((node) => node.closest('p')?.remove());
+  clone.querySelectorAll('.contextTtl').forEach((node) => node.remove());
+  const paragraphs = [];
+  clone.querySelectorAll('p').forEach((p) => {
+    if (p.closest('aside, .groupExt')) return;
+    const paragraph = paragraphFrom(p, scope, citations);
+    if (paragraph) paragraphs.push(paragraph);
+  });
+  return paragraphs;
+}
+
+function indexCitations(root, prefix, scope, citations) {
+  if (!root) return;
+  root.querySelectorAll('.extScrpCite[id]').forEach((el) => {
+    const id = el.getAttribute('id') || '';
+    if (!id.startsWith('citation')) return;
+    citations[`${prefix}:${id}`] = {
+      heading: citationHeading(el) || 'Referencia',
+      url: '',
+      paragraphs: citationParagraphs(el, scope, citations),
+    };
+  });
+}
+
+function indexPublications(extracted, citations) {
+  if (!extracted) return;
+  extracted.querySelectorAll('.extPubRef').forEach((el) => {
+    const id = el.querySelector('[id^="pcitation"]')?.getAttribute('id') || '';
+    if (!id) return;
+    citations[`p:${id}`] = {
+      heading: citationHeading(el) || 'Referencia',
+      url: '',
+      paragraphs: citationParagraphs(el, 'extracted', citations),
+    };
+  });
+}
+
+function isSongParagraph(paragraph) {
+  return /^Canci[oó]n\s+\d+/i.test(plainOf(paragraph?.runs));
+}
+
+function collectParts(document, citations) {
+  const body = document.querySelector('.bodyTxt') || document.body;
+  const parts = {};
+  const songs = {};
+  let current = null;
+  let pending = [];
+  let sawParagraph = false;
+  let conclusion = false;
+
+  function keepSong(paragraph) {
+    const slot = conclusion ? 'closing' : !current ? 'opening' : 'middle';
+    if (!songs[slot]) songs[slot] = paragraph;
+  }
+
+  body.querySelectorAll('h3, img, p, div.gen-field').forEach((el) => {
+    if (insideDump(el)) return;
+    if (el.tagName === 'H3') {
+      const text = cleanText(el.textContent);
+      const numbered = NUMBERED_RE.exec(text);
+      if (!numbered) {
+        if (/Palabras de conclusi[oó]n/i.test(text)) conclusion = true;
+        const song = paragraphFrom(el, 'week', citations);
+        if (isSongParagraph(song)) keepSong(song);
+        return;
+      }
+      current = { above: pending, blocks: [] };
+      pending = [];
+      sawParagraph = false;
+      parts[numbered[1]] = current;
+      return;
+    }
+    if (el.tagName === 'IMG') {
+      const image = { t: 'img', alt: el.getAttribute('alt') || '', src: el.getAttribute('src') || '' };
+      if (!image.src) return;
+      if (!current) pending.push(image);
+      else if (!sawParagraph) current.above.push(image);
+      else current.blocks.push(image);
+      return;
+    }
+    if (el.matches('div.gen-field')) {
+      const blocks = current?.blocks || [];
+      const prev = [...blocks].reverse().find((block) => block.runs);
+      if (prev) prev.gap = 1;
+      return;
+    }
+    if (el.closest('div.gen-field')) return;
+    const paragraph = paragraphFrom(el, 'week', citations);
+    if (!paragraph) return;
+    if (isSongParagraph(paragraph)) {
+      keepSong(paragraph);
+      return;
+    }
+    if (!current) return;
+    current.blocks.push(paragraph);
+    sawParagraph = true;
+  });
+  return { parts, songs };
+}
+
+async function embedImages(zip, baseDir, parts) {
+  const cache = new Map();
+  async function dataUrl(rel) {
+    const clean = decodeURIComponent(String(rel || '').split('#')[0]);
+    if (!clean || cache.has(clean)) return cache.get(clean) || '';
+    const file = zipFile(zip, combineZipPath(baseDir, clean)) || zipFile(zip, clean);
+    if (!file) {
+      cache.set(clean, '');
+      return '';
+    }
+    const b64 = await file.async('base64');
+    const ext = clean.split('.').pop().toLowerCase();
+    const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : 'image/jpeg';
+    const url = `data:${mime};base64,${b64}`;
+    cache.set(clean, url);
+    return url;
+  }
+  const lists = Object.values(parts).flatMap((part) => [...(part.above || []), ...(part.blocks || [])]);
+  for (const image of lists) {
+    if (image.t !== 'img') continue;
+    image.src = await dataUrl(image.src);
+  }
+  Object.values(parts).forEach((part) => {
+    part.above = (part.above || []).filter((image) => image.src?.startsWith('data:image'));
+    part.blocks = (part.blocks || []).filter((block) => block.t !== 'img' || block.src?.startsWith('data:image'));
+    if (!part.above.length) delete part.above;
+  });
+}
+
+async function buildPresentation(document, extracted, zip, baseDir) {
+  const citations = {};
+  indexCitations(document, 'w', 'week', citations);
+  indexCitations(extracted, 'x', 'extracted', citations);
+  indexPublications(extracted, citations);
+  const { parts, songs } = collectParts(document, citations);
+  await embedImages(zip, baseDir, parts);
+  Object.keys(parts).forEach((key) => {
+    const part = parts[key];
+    if (!part.above?.length && !part.blocks?.length) delete parts[key];
+  });
+  if (!Object.keys(parts).length && !Object.keys(citations).length && !Object.keys(songs).length) return null;
+  const presentation = { parts, citations };
+  if (Object.keys(songs).length) presentation.songs = songs;
+  return presentation;
+}
+
 function buildPart(titleElement, numbered, partOrder, sectionType) {
   const number = Number(numbered[1]);
   const title = numbered[2].trim();
@@ -261,7 +510,11 @@ function buildPart(titleElement, numbered, partOrder, sectionType) {
   };
 }
 
-function parseWeek(html, documentFile, sequence, year) {
+async function parseWeek(zip, href, opfDir, sequence, year) {
+  const full = combineZipPath(opfDir, href);
+  const entry = zipFile(zip, full) || zipFile(zip, href);
+  if (!entry) return null;
+  const html = await entry.async('string');
   const document = parseHtml(html);
   const h1 = document.querySelector('header h1') || document.querySelector('h1');
   const dateLabel = cleanText(h1?.textContent);
@@ -288,9 +541,11 @@ function parseWeek(html, documentFile, sequence, year) {
   let currentSection = null;
   let partOrder = 0;
   const seenSongs = [];
-  const nodes = body.querySelectorAll("h3, [class*='dc-icon--gem'], [class*='dc-icon--wheat'], [class*='dc-icon--sheep']");
+  let sawConclusion = false;
+  const nodes = body.querySelectorAll("h3, p, [class*='dc-icon--gem'], [class*='dc-icon--wheat'], [class*='dc-icon--sheep']");
 
   nodes.forEach((el) => {
+    if (el.tagName === 'P' && el.closest('aside, .groupExt, .extScrpCite, .extPubRef, header')) return;
     const className = el.className || '';
     const section = isSectionHeader(el);
     if (section) {
@@ -298,25 +553,31 @@ function parseWeek(html, documentFile, sequence, year) {
       currentSection = section;
       return;
     }
-    if (el.tagName !== 'H3') return;
     const text = cleanText(el.textContent);
     if (!text) return;
-
-    const songMatch = SONG_RE.exec(text);
-    if (
-      songMatch
-      && (/dc-icon--music/i.test(className)
-        || /Palabras de conclusi[oó]n/i.test(text)
-        || /^Canci[oó]n/i.test(text))
-    ) {
+    if (/Palabras de conclusi[oó]n/i.test(text)) sawConclusion = true;
+    const songMatch = /^Canci[oó]n/i.test(text) ? SONG_RE.exec(text) : null;
+    if (songMatch) {
       const songNumber = Number(songMatch[1]);
       if (!seenSongs.includes(songNumber)) seenSongs.push(songNumber);
-      if (/Palabras de conclusi[oó]n/i.test(text)) week.closingSongNumber = songNumber;
+      if (sawConclusion) week.closingSongNumber = songNumber;
       else if (!week.openingSongNumber) week.openingSongNumber = songNumber;
-      else if (!week.middleSongNumber && week.openingSongNumber !== songNumber) {
-        week.middleSongNumber = songNumber;
-      }
+      else if (!week.middleSongNumber && week.openingSongNumber !== songNumber) week.middleSongNumber = songNumber;
       return;
+    }
+    if (el.tagName !== 'H3') return;
+    if (/dc-icon--music/i.test(className)) {
+      const laterSong = SONG_RE.exec(text);
+      if (laterSong) {
+        const songNumber = Number(laterSong[1]);
+        if (!seenSongs.includes(songNumber)) seenSongs.push(songNumber);
+        if (sawConclusion) week.closingSongNumber = songNumber;
+        else if (!week.openingSongNumber) week.openingSongNumber = songNumber;
+        else if (!week.middleSongNumber && week.openingSongNumber !== songNumber) {
+          week.middleSongNumber = songNumber;
+        }
+        return;
+      }
     }
 
     const numbered = NUMBERED_RE.exec(text);
@@ -328,6 +589,14 @@ function parseWeek(html, documentFile, sequence, year) {
   if (!week.closingSongNumber && seenSongs.length >= 3) week.closingSongNumber = seenSongs.at(-1);
   if (!week.openingSongNumber && seenSongs[0]) week.openingSongNumber = seenSongs[0];
   if (!week.middleSongNumber && seenSongs[1]) week.middleSongNumber = seenSongs[1];
+  try {
+    const extractedName = fileName(href).replace(/\.(xhtml|html)$/i, '-extracted.xhtml');
+    const extractedEntry = zipFile(zip, combineZipPath(dirName(full), extractedName));
+    const extracted = extractedEntry ? parseHtml(await extractedEntry.async('string')) : null;
+    week.presentation = await buildPresentation(document, extracted, zip, dirName(full));
+  } catch {
+    week.presentation = null;
+  }
   return week;
 }
 
@@ -337,26 +606,30 @@ function yearFromTitle(title, fallbackYear) {
 }
 
 function toPublication(model) {
+  const presentations = [];
+  const weeks = model.weeks.map((week) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(week.startDate || '')) {
+      throw new Error(`No se pudo leer la fecha de «${week.dateLabel || 'una semana'}».`);
+    }
+    if (week.presentation) presentations.push({ weekKey: week.startDate, presentation: week.presentation });
+    return {
+      weekKey: week.startDate,
+      dateLabel: week.dateLabel,
+      startDate: week.startDate || '',
+      endDate: week.endDate || '',
+      bibleReading: week.bibleReading,
+      openingSongNumber: week.openingSongNumber,
+      middleSongNumber: week.middleSongNumber,
+      closingSongNumber: week.closingSongNumber,
+      parts: week.parts,
+    };
+  });
   return {
     version: 1,
     title: model.title,
     language: model.language || 'es',
-    weeks: model.weeks.map((week) => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(week.startDate || '')) {
-        throw new Error(`No se pudo leer la fecha de «${week.dateLabel || 'una semana'}».`);
-      }
-      return {
-        weekKey: week.startDate,
-        dateLabel: week.dateLabel,
-        startDate: week.startDate || '',
-        endDate: week.endDate || '',
-        bibleReading: week.bibleReading,
-        openingSongNumber: week.openingSongNumber,
-        middleSongNumber: week.middleSongNumber,
-        closingSongNumber: week.closingSongNumber,
-        parts: week.parts,
-      };
-    }),
+    weeks,
+    presentations,
   };
 }
 
@@ -384,10 +657,7 @@ export async function parseEpubFile(file) {
   const weeks = [];
   let sequence = 1;
   for (const href of hrefs) {
-    const entry = zipFile(zip, combineZipPath(opfDir, href)) || zipFile(zip, href);
-    if (!entry) continue;
-    const html = await entry.async('string');
-    const week = parseWeek(html, fileName(href), sequence, year);
+    const week = await parseWeek(zip, href, opfDir, sequence, year);
     if (week) {
       weeks.push(week);
       sequence += 1;

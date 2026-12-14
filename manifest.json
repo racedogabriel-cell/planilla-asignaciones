@@ -1,10 +1,10 @@
 {
-  "id": "/planilla-asignaciones/",
+  "id": "./",
   "name": "Planilla Asignaciones",
   "short_name": "Asignaciones",
   "description": "Asignaciones de la reunión Vida y Ministerio.",
   "lang": "es-AR",
-  "start_url": "./#semanas",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#3a4554",

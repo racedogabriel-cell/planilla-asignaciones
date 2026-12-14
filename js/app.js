@@ -37,7 +37,9 @@ async function installAppWorker() {
     const keys = await caches.keys();
     await Promise.all(keys.map((key) => caches.delete(key)));
   }
-  await navigator.serviceWorker.register(new URL('../service-worker.js', import.meta.url));
+  await navigator.serviceWorker.register(new URL('../service-worker.js', import.meta.url), {
+    updateViaCache: 'none',
+  });
 }
 
 window.addEventListener('load', () => {

@@ -12,7 +12,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-self.addEventListener('fetch', () => {
-  // Sin caché: la página sigue viniendo de la red.
-  // El evento tiene que existir para que Android cree la aplicación y no un acceso directo.
+self.addEventListener('fetch', (event) => {
+  if (event.request.mode !== 'navigate') return;
+  event.respondWith(fetch(event.request));
 });

@@ -31,15 +31,15 @@ window.addEventListener('keydown', (event) => {
 window.addEventListener('hashchange', renderRoute);
 renderRoute();
 
-async function clearBrokenWorker() {
+async function installAppWorker() {
   if (!('serviceWorker' in navigator)) return;
-  const registrations = await navigator.serviceWorker.getRegistrations();
-  await Promise.all(registrations.map((registration) => registration.unregister()));
-  if (!window.caches) return;
-  const keys = await caches.keys();
-  await Promise.all(keys.map((key) => caches.delete(key)));
+  if (window.caches) {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((key) => caches.delete(key)));
+  }
+  await navigator.serviceWorker.register(new URL('../service-worker.js', import.meta.url));
 }
 
 window.addEventListener('load', () => {
-  clearBrokenWorker().catch(() => {});
+  installAppWorker().catch(() => {});
 });

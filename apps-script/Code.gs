@@ -762,3 +762,9 @@ function trashPresentacion_(weekKey) {
   if (file) file.setTrashed(true);
   PropertiesService.getScriptProperties().deleteProperty(presentacionProp_(weekKey));
 }
+
+/** Ejecutar una vez desde el editor de Apps Script para autorizar Drive. */
+function autorizarDrive() {
+  const folder = presentacionesFolder_(true);
+  Logger.log(folder.getUrl());
+}

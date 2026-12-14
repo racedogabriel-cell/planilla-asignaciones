@@ -7,9 +7,12 @@ self.addEventListener('activate', (event) => {
     (async () => {
       const keys = await caches.keys();
       await Promise.all(keys.map((key) => caches.delete(key)));
-      await self.registration.unregister();
-      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      windows.forEach((client) => client.navigate(client.url));
+      await self.clients.claim();
     })(),
   );
+});
+
+self.addEventListener('fetch', () => {
+  // Sin caché: la página sigue viniendo de la red.
+  // El evento tiene que existir para que Android cree la aplicación y no un acceso directo.
 });

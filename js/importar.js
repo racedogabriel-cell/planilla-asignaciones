@@ -4,11 +4,11 @@
  * Estado: En desarrollo
  * Sprint: 2
  */
-import { getConfig, importPrograma, isEndpointConfigured } from './sheets.js?v=4';
-import { invalidateSnapshot, saveWeekPresentations } from './store.js?v=5';
+import { getConfig, importPrograma, isEndpointConfigured } from './sheets.js?v=5';
+import { invalidateSnapshot, shareWeekPresentations } from './store.js?v=6';
 import { generateSlotsForPublication } from './slots.js';
 import { escapeHtml, errorNotice, setupNotice } from './dom.js';
-import { fileLooksLikeZip, isEpubFile, parseEpubFile } from './epub-parser.js?v=6';
+import { fileLooksLikeZip, isEpubFile, parseEpubFile } from './epub-parser.js?v=7';
 
 export function importarView() {
   return `<div id="import-root"></div>`;
@@ -23,7 +23,30 @@ export function bindImportar() {
     return;
   }
 
-  const state = { error: '', message: '', busy: false, preview: null, file: null };
+  const state = { error: '', message: '', busy: false, preview: null, file: null, sharedOk: false };
+
+  function restoreSelectedFile() {
+    const input = root.querySelector('#import-file');
+    if (!input || !state.file) return;
+    const transfer = new DataTransfer();
+    transfer.items.add(state.file);
+    input.files = transfer.files;
+  }
+
+  function shareSummary(result) {
+    if (!result?.total) return 'Ese EPUB no trae fotos ni citas para guardar.';
+    if (result.unsupported) {
+      return `Fotos y citas listas para ${result.total} semana(s) en este dispositivo. Para verlas en los otros, publicá de nuevo el conector de Apps Script y autorizá Google Drive.`;
+    }
+    if (!result.shared) {
+      const detail = result.lastError ? ` ${result.lastError}` : '';
+      return `Fotos y citas listas en este dispositivo. No se pudieron compartir.${detail}`;
+    }
+    if (result.failed) {
+      return `Fotos y citas listas en este dispositivo. Se compartieron ${result.shared} de ${result.total} semanas.`;
+    }
+    return `Fotos y citas listas en este dispositivo y compartidas para ${result.shared} semana(s).`;
+  }
 
   function render() {
     const weeks = state.preview?.weeks || [];
@@ -35,7 +58,7 @@ export function bindImportar() {
         </div>`
       : '';
     root.innerHTML = `
-      <div class="notice">Elegí la Guía de actividades. Si esas semanas ya están en la planilla, las fotos y las citas quedan en este dispositivo y no se tocan las asignaciones. Importar a Sheets vuelve a cargar el programa y vacía las asignaciones de esas semanas.</div>
+      <div class="notice">Elegí la Guía de actividades. Las fotos y las citas se comparten con los otros dispositivos. Si esas semanas ya están en la planilla, las asignaciones se mantienen. Importar a Sheets vuelve a cargar el programa y vacía las asignaciones de esas semanas.</div>
       <form class="card" id="import-form" style="margin-top:14px">
         <label>Archivo EPUB o JSON
           <input class="field" id="import-file" type="file" accept=".epub,.jwpub,application/epub+zip,application/json,.json">
@@ -74,23 +97,29 @@ export function bindImportar() {
     const zip = await fileLooksLikeZip(file);
     if (!zip && !isEpubFile(file)) return;
     state.busy = true;
+    state.sharedOk = false;
     state.error = '';
     state.message = '';
     render();
-    const again = root.querySelector('#import-file');
-    if (again && state.file) {
-      const transfer = new DataTransfer();
-      transfer.items.add(state.file);
-      again.files = transfer.files;
-    }
+    restoreSelectedFile();
     try {
       const publication = await parseEpubFile(file);
       const presentations = Array.isArray(publication.presentations) ? publication.presentations : [];
-      await saveWeekPresentations(presentations);
       if (state.file !== file) return;
-      state.message = presentations.length
-        ? `Fotos y citas listas para ${presentations.length} semana(s) en este dispositivo.`
-        : 'Ese EPUB no trae fotos ni citas para guardar.';
+      state.message = presentations.length ? 'Compartiendo fotos y citas…' : '';
+      if (presentations.length) {
+        render();
+        restoreSelectedFile();
+      }
+      const result = await shareWeekPresentations(presentations, (progress) => {
+        if (state.file !== file) return;
+        state.message = `Compartiendo fotos y citas (${progress.done} de ${progress.total})…`;
+        render();
+        restoreSelectedFile();
+      });
+      if (state.file !== file) return;
+      state.sharedOk = Boolean(result.total) && result.shared === result.total && !result.failed && !result.unsupported;
+      state.message = shareSummary(result);
     } catch (error) {
       if (state.file !== file) return;
       state.error = error.message || 'No se pudieron leer las fotos y las citas.';
@@ -155,7 +184,11 @@ export function bindImportar() {
       const data = await importPrograma({ publication, slots });
       if (data.ok === false) throw new Error(data.message || data.error);
       state.message = `Importadas ${data.importedWeeks} semana(s), ${data.parts} partes, ${data.slots} huecos.`;
-      await saveWeekPresentations(presentations);
+      if (presentations.length && !state.sharedOk) {
+        const result = await shareWeekPresentations(presentations);
+        state.sharedOk = result.shared === result.total && !result.failed && !result.unsupported;
+        if (result.unsupported || result.failed) state.message = `${state.message} ${shareSummary(result)}`;
+      }
       await invalidateSnapshot();
     } catch (error) {
       state.error = error.message || 'No se pudo importar.';

@@ -3,8 +3,14 @@
  * Instalación: docs en apps-script/README.md
  *
  * GET:  ping | config | personas | semanas | semana&semana=YYYY-MM-DD | snapshot
+ *       presentaciones | presentacion&semana=YYYY-MM-DD
  * POST: saveConfig | createPersona | updatePersona | setPersonaActivo
- *       importPrograma | saveAsignacion | deleteSemana
+ *       importPrograma | saveAsignacion | deleteSemana | savePresentacion
+ *
+ * Las fotos y las citas no entran en una celda. savePresentacion las guarda
+ * en Drive, en la carpeta "Planilla asignaciones presentaciones".
+ * Al publicar esta versión hay que autorizar el acceso a Drive.
+ * Actualizá la implementación existente (misma URL /exec), con versión nueva.
  */
 const SPREADSHEET_ID = '124vmj5TaX1fuFT2SsvsA8o_i0qPHaivL5OkqR3_qHlg';
 
@@ -74,10 +80,12 @@ function doGet(event) {
     if (action === 'semanas') return json_(listSemanas_());
     if (action === 'semana') return json_(getSemana_(event.parameter && event.parameter.semana));
     if (action === 'snapshot') return json_(snapshot_());
+    if (action === 'presentaciones') return json_(listPresentaciones_());
+    if (action === 'presentacion') return json_(getPresentacion_(event.parameter && event.parameter.semana));
     return json_({
       ok: false,
       error: 'Acción no válida.',
-      message: 'Usá ping | workspace | config | personas | semanas | semana | snapshot',
+      message: 'Usá ping | workspace | config | personas | semanas | semana | snapshot | presentaciones | presentacion',
     });
   } catch (error) {
     return json_({ ok: false, error: String(error.message || error), message: String(error.message || error) });
@@ -103,6 +111,7 @@ function doPost(event) {
       if (action === 'setPersonaActivo') return json_(setPersonaActivo_(body));
       if (action === 'importPrograma') return json_(importPrograma_(body));
       if (action === 'deleteSemana') return json_(deleteSemana_(body));
+      if (action === 'savePresentacion') return json_(savePresentacion_(body));
       return json_({ ok: false, error: 'Acción no válida.', message: 'action desconocida.' });
     } finally {
       lock.releaseLock();
@@ -576,6 +585,11 @@ function deleteSemana_(body) {
   if (!exists) throw new Error('No se encontró esa semana.');
   deleteWeeks_(progSheet, PROGRAMA_HEADERS.length, 0, [weekKey]);
   deleteWeeks_(asgSheet, ASIGNACIONES_HEADERS.length, 0, [weekKey]);
+  try {
+    trashPresentacion_(weekKey);
+  } catch (error) {
+    /* la semana ya se borró de la planilla */
+  }
   return { ok: true, weekKey };
 }
 
@@ -627,4 +641,124 @@ function normalizeCategoria_(value) {
   if (n === 'anciano' || n === 'elder') return 'Elder';
   if (n.indexOf('siervo') >= 0 || n === 'ministerialservant') return 'MinisterialServant';
   return 'Publisher';
+}
+
+const PRESENTACIONES_FOLDER = 'Planilla asignaciones presentaciones';
+const PRESENTACIONES_FOLDER_PROP = 'PRESENTACIONES_FOLDER_ID';
+const PRESENTACION_MAX_CHARS = 9000000;
+
+function presentacionProp_(weekKey) {
+  return 'WB_' + weekKey;
+}
+
+function weekFileName_(weekKey) {
+  return 'wb-' + weekKey + '.json';
+}
+
+function presentacionStamp_(weekKey) {
+  const raw = String(PropertiesService.getScriptProperties().getProperty(presentacionProp_(weekKey)) || '');
+  const cut = raw.indexOf('|');
+  if (cut < 0) return { updatedAt: raw, fileId: '' };
+  return { updatedAt: raw.slice(0, cut), fileId: raw.slice(cut + 1) };
+}
+
+function presentacionesFolder_(create) {
+  const props = PropertiesService.getScriptProperties();
+  const stored = String(props.getProperty(PRESENTACIONES_FOLDER_PROP) || '');
+  if (stored) {
+    try {
+      const existing = DriveApp.getFolderById(stored);
+      if (existing && !existing.isTrashed()) return existing;
+    } catch (error) {
+      /* la carpeta se volvió a buscar por nombre */
+    }
+  }
+  if (!create) return null;
+  const found = DriveApp.getFoldersByName(PRESENTACIONES_FOLDER);
+  const folder = found.hasNext() ? found.next() : DriveApp.createFolder(PRESENTACIONES_FOLDER);
+  props.setProperty(PRESENTACIONES_FOLDER_PROP, folder.getId());
+  return folder;
+}
+
+function weekFile_(weekKey) {
+  const stamp = presentacionStamp_(weekKey);
+  if (stamp.fileId) {
+    try {
+      const byId = DriveApp.getFileById(stamp.fileId);
+      if (byId && !byId.isTrashed()) return byId;
+    } catch (error) {
+      /* se busca por nombre en la carpeta */
+    }
+  }
+  const folder = presentacionesFolder_(false);
+  if (!folder) return null;
+  const files = folder.getFilesByName(weekFileName_(weekKey));
+  while (files.hasNext()) {
+    const file = files.next();
+    if (!file.isTrashed()) return file;
+  }
+  return null;
+}
+
+function listPresentaciones_() {
+  const props = PropertiesService.getScriptProperties().getProperties();
+  const weeks = {};
+  Object.keys(props).forEach((key) => {
+    if (key.indexOf('WB_') !== 0) return;
+    const weekKey = key.substring(3);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(weekKey)) return;
+    const updatedAt = String(props[key] || '').split('|')[0];
+    if (updatedAt) weeks[weekKey] = { updatedAt: updatedAt };
+  });
+  return { ok: true, weeks: weeks };
+}
+
+function getPresentacion_(weekKeyRaw) {
+  const weekKey = isoDate_(weekKeyRaw);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekKey)) throw new Error('Indicá una semana válida.');
+  const file = weekFile_(weekKey);
+  if (!file) return { ok: true, weekKey: weekKey, presentation: null, updatedAt: '' };
+  let parsed;
+  try {
+    parsed = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
+  } catch (error) {
+    throw new Error('No se pudo leer la presentación de esa semana.');
+  }
+  const presentation = parsed && parsed.updatedAt && parsed.presentation ? parsed.presentation : parsed;
+  const stamp = presentacionStamp_(weekKey);
+  return {
+    ok: true,
+    weekKey: weekKey,
+    updatedAt: stamp.updatedAt || (parsed && parsed.updatedAt) || '',
+    presentation: presentation,
+  };
+}
+
+function savePresentacion_(body) {
+  const weekKey = isoDate_(body.weekKey);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekKey)) throw new Error('Indicá una semana válida.');
+  const presentation = body.presentation;
+  if (!presentation || typeof presentation !== 'object') throw new Error('Falta la presentación de esa semana.');
+  const updatedAt = new Date().toISOString();
+  const json = JSON.stringify({ updatedAt: updatedAt, presentation: presentation });
+  if (json.length > PRESENTACION_MAX_CHARS) throw new Error('Esa semana pesa demasiado para compartirla.');
+  const folder = presentacionesFolder_(true);
+  const previousId = presentacionStamp_(weekKey).fileId;
+  const file = folder.createFile(Utilities.newBlob(json, 'application/json', weekFileName_(weekKey)));
+  PropertiesService.getScriptProperties().setProperty(presentacionProp_(weekKey), updatedAt + '|' + file.getId());
+  if (previousId && previousId !== file.getId()) {
+    try {
+      const previous = DriveApp.getFileById(previousId);
+      if (previous && !previous.isTrashed()) previous.setTrashed(true);
+    } catch (error) {
+      /* el archivo nuevo ya quedó publicado */
+    }
+  }
+  return { ok: true, weekKey: weekKey, updatedAt: updatedAt };
+}
+
+function trashPresentacion_(weekKey) {
+  const file = weekFile_(weekKey);
+  if (file) file.setTrashed(true);
+  PropertiesService.getScriptProperties().deleteProperty(presentacionProp_(weekKey));
 }

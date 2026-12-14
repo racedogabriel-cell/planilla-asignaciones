@@ -4,22 +4,25 @@
  * Estado: En desarrollo
  * Sprint: 1
  */
-import { isEndpointConfigured } from './sheets.js?v=4';
+import { isEndpointConfigured } from './sheets.js?v=5';
 import {
   commitAssignment,
   commitWeekDelete,
   deleteWeekPresentation,
+  ensureRemotePresentation,
   ensureWeek,
   hydrateSnapshot,
+  invalidatePresentationIndex,
   loadWeekPresentation,
   peekSnapshot,
   preferredWeekKey,
+  publishLocalPresentations,
   refreshSnapshot,
   rememberWeek,
   restoreWeekLocal,
   subscribeSnapshot,
   touchSnapshot,
-} from './store.js?v=5';
+} from './store.js?v=6';
 import { sectionClass, sectionLabel } from './slots.js';
 import { escapeHtml, errorNotice, setupNotice } from './dom.js';
 
@@ -64,6 +67,7 @@ export function bindSemanas() {
     presentationKey: '',
     presentationToken: 0,
   };
+  const presentationChecked = new Map();
 
   let renderedFp = '';
 
@@ -112,16 +116,28 @@ export function bindSemanas() {
   }
 
   function ensurePresentation(weekKey) {
-    if (!weekKey || state.presentationKey === weekKey) return;
+    if (!weekKey) return;
+    const switched = state.presentationKey !== weekKey;
+    const recent = !switched && Date.now() - (presentationChecked.get(weekKey) || 0) < 20000;
+    if (recent) return;
+    presentationChecked.set(weekKey, Date.now());
     state.presentationKey = weekKey;
-    state.presentation = null;
     const token = ++state.presentationToken;
-    loadWeekPresentation(weekKey)
-      .then((data) => {
-        if (!root.isConnected || token !== state.presentationToken) return;
-        if (state.semana?.weekKey !== weekKey) return;
-        state.presentation = data;
-        if (data) renderIfIdle();
+    if (switched) state.presentation = null;
+    const apply = (presentation) => {
+      if (!root.isConnected || token !== state.presentationToken) return;
+      if (state.semana?.weekKey !== weekKey || !presentation) return;
+      state.presentation = presentation;
+      renderIfIdle();
+    };
+    if (switched || !state.presentation) {
+      loadWeekPresentation(weekKey).then(apply).catch(() => {});
+    }
+    ensureRemotePresentation(weekKey)
+      .then((result) => {
+        if (!result?.presentation) return;
+        if (result.source === 'local' && state.presentation) return;
+        apply(result.presentation);
       })
       .catch(() => {});
   }
@@ -1147,8 +1163,14 @@ export function bindSemanas() {
       state.syncLabel = 'Sin conexión: se muestran los datos de este dispositivo.';
       renderIfIdle();
     });
+    if (state.selected) {
+      invalidatePresentationIndex();
+      presentationChecked.delete(state.selected);
+      ensurePresentation(state.selected);
+    }
   }
 
   document.addEventListener('visibilitychange', onVisible);
   load();
+  publishLocalPresentations().catch(() => {});
 }

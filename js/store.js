@@ -1,12 +1,15 @@
 import {
   deleteSemana,
   getPersonas,
+  getPresentacion,
+  getPresentacionesIndex,
   getSemana,
   getSemanas,
   getSnapshot,
   isUnknownAction,
   saveAsignacion,
-} from './sheets.js?v=4';
+  savePresentacion,
+} from './sheets.js?v=5';
 
 const DB_NAME = 'planilla-asignaciones';
 const DB_STORE = 'kv';
@@ -66,7 +69,7 @@ async function idbSet(key, value) {
 export async function saveWeekPresentations(entries) {
   for (const entry of entries || []) {
     if (!entry?.weekKey || !entry.presentation) continue;
-    await idbSet(`wb:${entry.weekKey}`, entry.presentation);
+    await idbSet(presentationKey(entry.weekKey), entry.presentation);
   }
 }
 
@@ -82,10 +85,261 @@ export async function loadWeekPresentation(weekKey) {
 export async function deleteWeekPresentation(weekKey) {
   if (!weekKey) return;
   try {
-    await idbDelete(`wb:${weekKey}`);
+    await idbDelete(presentationKey(weekKey));
+    await idbDelete(stampKey(weekKey));
   } catch {
     /* la planilla igual puede borrarse */
   }
+}
+
+function presentationKey(weekKey) {
+  return `wb:${weekKey}`;
+}
+
+function stampKey(weekKey) {
+  return `wbAt:${weekKey}`;
+}
+
+let shareUnsupported = false;
+let shareReady = false;
+let supportBlock = '';
+let probeFailedAt = 0;
+let supportPromise = null;
+let indexCache = null;
+const pushTails = new Map();
+let publishChain = null;
+
+function mapIndex(data) {
+  const weeks = {};
+  const source = data?.weeks || {};
+  Object.keys(source).forEach((key) => {
+    const updatedAt = source[key]?.updatedAt || '';
+    if (updatedAt) weeks[key] = updatedAt;
+  });
+  return weeks;
+}
+
+function rememberIndex(data) {
+  indexCache = { at: Date.now(), weeks: mapIndex(data) };
+}
+
+export function invalidatePresentationIndex() {
+  indexCache = null;
+}
+
+async function probeSupport() {
+  try {
+    const data = await getPresentacionesIndex();
+    if (isUnknownAction(data)) {
+      shareUnsupported = true;
+      supportBlock = '';
+      return false;
+    }
+    if (data?.ok === false) {
+      supportBlock = data.message || data.error || 'No se pudieron leer las presentaciones compartidas.';
+      probeFailedAt = Date.now();
+      return false;
+    }
+    rememberIndex(data);
+    shareReady = true;
+    supportBlock = '';
+    return true;
+  } catch (error) {
+    supportBlock = error?.message || 'No hay conexión para compartir las fotos y las citas.';
+    probeFailedAt = Date.now();
+    return false;
+  }
+}
+
+async function sharingEnabled() {
+  if (shareUnsupported) return false;
+  if (shareReady) return true;
+  if (probeFailedAt && Date.now() - probeFailedAt < 20000) return false;
+  if (!supportPromise) {
+    supportPromise = probeSupport().finally(() => {
+      supportPromise = null;
+    });
+  }
+  return supportPromise;
+}
+
+async function loadStamp(weekKey) {
+  try {
+    const value = await idbGet(stampKey(weekKey));
+    return typeof value === 'string' ? value : '';
+  } catch {
+    return '';
+  }
+}
+
+async function idbKeys() {
+  const db = await openDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction(DB_STORE, 'readonly').objectStore(DB_STORE).getAllKeys();
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function localPresentationKeys() {
+  try {
+    const keys = await idbKeys();
+    return keys
+      .map((key) => String(key))
+      .filter((key) => key.startsWith('wb:') && !key.startsWith('wbAt:'))
+      .map((key) => key.slice(3))
+      .filter((weekKey) => /^\d{4}-\d{2}-\d{2}$/.test(weekKey));
+  } catch {
+    return [];
+  }
+}
+
+async function remoteUpdatedAt(weekKey) {
+  const fresh = indexCache && Date.now() - indexCache.at < 30000;
+  if (!fresh) {
+    const data = await getPresentacionesIndex();
+    if (isUnknownAction(data)) {
+      shareUnsupported = true;
+      return '';
+    }
+    if (data?.ok === false) throw new Error(data.message || data.error || 'No se pudo leer las presentaciones.');
+    rememberIndex(data);
+  }
+  return indexCache?.weeks?.[weekKey] || '';
+}
+
+async function pushOnce(weekKey, presentation, force) {
+  if (!force) {
+    const stamp = await loadStamp(weekKey);
+    if (stamp) return { status: 'ok', uploaded: false };
+  }
+  if (!(await sharingEnabled())) {
+    return { status: shareUnsupported ? 'unsupported' : 'error', message: supportBlock };
+  }
+  try {
+    const data = await savePresentacion(weekKey, presentation);
+    if (isUnknownAction(data)) {
+      shareUnsupported = true;
+      return { status: 'unsupported' };
+    }
+    if (data?.ok === false) {
+      return { status: 'error', message: data.message || data.error || 'No se pudo compartir.' };
+    }
+    await idbSet(stampKey(weekKey), data.updatedAt || new Date().toISOString());
+    indexCache = null;
+    return { status: 'ok', uploaded: true };
+  } catch (error) {
+    return { status: 'error', message: error?.message || 'No se pudo compartir.' };
+  }
+}
+
+function enqueuePush(weekKey, presentation, force) {
+  const previous = pushTails.get(weekKey) || Promise.resolve();
+  const run = previous.catch(() => {}).then(() => pushOnce(weekKey, presentation, force));
+  pushTails.set(weekKey, run);
+  return run;
+}
+
+async function pullPresentation(weekKey) {
+  if (!(await sharingEnabled())) return null;
+  try {
+    const data = await getPresentacion(weekKey);
+    if (isUnknownAction(data)) {
+      shareUnsupported = true;
+      return null;
+    }
+    if (data?.ok === false || !data?.presentation) return null;
+    await idbSet(presentationKey(weekKey), data.presentation);
+    if (data.updatedAt) await idbSet(stampKey(weekKey), data.updatedAt);
+    return data.presentation;
+  } catch {
+    return null;
+  }
+}
+
+export async function shareWeekPresentations(entries, onProgress) {
+  const list = (entries || []).filter((entry) => entry?.weekKey && entry?.presentation);
+  await saveWeekPresentations(list);
+  if (!list.length) return { shared: 0, failed: 0, unsupported: false, total: 0, lastError: '' };
+  const enabled = await sharingEnabled();
+  if (!enabled) {
+    return {
+      shared: 0,
+      failed: list.length,
+      unsupported: shareUnsupported,
+      total: list.length,
+      lastError: shareUnsupported ? '' : supportBlock || 'No hay conexión para compartir las fotos y las citas.',
+    };
+  }
+  let shared = 0;
+  let failed = 0;
+  let lastError = '';
+  for (let index = 0; index < list.length; index += 1) {
+    if (onProgress) onProgress({ done: index + 1, total: list.length });
+    const outcome = await enqueuePush(list[index].weekKey, list[index].presentation, true);
+    if (outcome.status === 'ok') shared += 1;
+    else {
+      failed += 1;
+      if (outcome.message) lastError = outcome.message;
+      if (outcome.status === 'unsupported') {
+        failed += list.length - index - 1;
+        break;
+      }
+    }
+  }
+  return { shared, failed, unsupported: shareUnsupported, total: list.length, lastError };
+}
+
+export async function ensureRemotePresentation(weekKey) {
+  if (!weekKey) return { presentation: null, source: 'local' };
+  const local = await loadWeekPresentation(weekKey);
+  if (!(await sharingEnabled())) return { presentation: local, source: 'local' };
+  const stamp = await loadStamp(weekKey);
+  if (local && stamp) {
+    try {
+      const remoteAt = await remoteUpdatedAt(weekKey);
+      if (remoteAt && remoteAt > stamp) {
+        const downloaded = await pullPresentation(weekKey);
+        if (downloaded) return { presentation: downloaded, source: 'remote' };
+      }
+    } catch {
+      /* se sigue mostrando la copia de este dispositivo */
+    }
+    return { presentation: local, source: 'local' };
+  }
+  if (local) {
+    await enqueuePush(weekKey, local, false);
+    return { presentation: local, source: 'local' };
+  }
+  const downloaded = await pullPresentation(weekKey);
+  return { presentation: downloaded, source: downloaded ? 'remote' : 'local' };
+}
+
+async function runPublish() {
+  const enabled = await sharingEnabled();
+  if (!enabled) return { unsupported: shareUnsupported, shared: 0 };
+  const keys = await localPresentationKeys();
+  let shared = 0;
+  for (const weekKey of keys) {
+    if (shareUnsupported) break;
+    const presentation = await loadWeekPresentation(weekKey);
+    if (!presentation) continue;
+    const outcome = await enqueuePush(weekKey, presentation, false);
+    if (outcome.uploaded) shared += 1;
+    if (outcome.status === 'unsupported') break;
+  }
+  return { unsupported: shareUnsupported, shared };
+}
+
+export function publishLocalPresentations() {
+  if (!publishChain) {
+    publishChain = runPublish().catch(() => ({ unsupported: shareUnsupported, shared: 0 }));
+  }
+  return publishChain;
 }
 
 async function idbDelete(key) {

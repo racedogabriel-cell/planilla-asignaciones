@@ -2,7 +2,7 @@
  * Parser EPUB de la Guía de actividades (Vida y Ministerio).
  * Port del escritorio Vmc.Infrastructure.Epub.EpubParser.
  * No persiste el EPUB ni el XHTML. A Sheets va el JSON de programa.
- * Las fotos y el texto de las citas viajan aparte, solo en este dispositivo.
+ * Las fotos y el texto de las citas se guardan en el dispositivo y se comparten por Google Drive.
  */
 import JSZip from 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
 

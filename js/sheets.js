@@ -62,15 +62,19 @@ function requireEndpoint() {
   }
 }
 
-function post(payload) {
+function post(payload, timeoutMs = NETWORK_TIMEOUT_MS) {
   requireEndpoint();
-  return fetchJson(GOOGLE_ASSIGNMENTS_ENDPOINT, {
-    method: 'POST',
-    mode: 'cors',
-    redirect: 'follow',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-  });
+  return fetchJson(
+    GOOGLE_ASSIGNMENTS_ENDPOINT,
+    {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    },
+    timeoutMs,
+  );
 }
 
 export function isEndpointConfigured() {
@@ -148,4 +152,26 @@ export function saveAsignacion(weekKey, huecoClave, personaId) {
 
 export function deleteSemana(weekKey) {
   return post({ action: 'deleteSemana', weekKey: normalizeWeekKey(weekKey) });
+}
+
+export function getPresentacionesIndex() {
+  requireEndpoint();
+  return fetchJson(`${GOOGLE_ASSIGNMENTS_ENDPOINT}?action=presentaciones`, { cache: 'no-store' });
+}
+
+export function getPresentacion(weekKey) {
+  requireEndpoint();
+  const key = normalizeWeekKey(weekKey);
+  return fetchJson(
+    `${GOOGLE_ASSIGNMENTS_ENDPOINT}?action=presentacion&semana=${encodeURIComponent(key)}`,
+    { cache: 'no-store' },
+    90000,
+  );
+}
+
+export function savePresentacion(weekKey, presentation) {
+  return post(
+    { action: 'savePresentacion', weekKey: normalizeWeekKey(weekKey), presentation },
+    90000,
+  );
 }

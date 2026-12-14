@@ -10,8 +10,8 @@ import {
   isEndpointConfigured,
   setPersonaActivo,
   updatePersona,
-} from './sheets.js?v=4';
-import { patchPersona } from './store.js?v=5';
+} from './sheets.js?v=5';
+import { patchPersona } from './store.js?v=6';
 import { categoryLabel, escapeHtml, errorNotice, setupNotice } from './dom.js';
 
 function emptyDraft() {
